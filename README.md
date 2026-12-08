@@ -30,8 +30,8 @@ Source flux ──► Kafka ──► Spark Structured Streaming ──► Icebe
 ## Installation pas à pas
 
 ```bash
-git clone https://github.com/ndiayecheikhna05-max/DataPulse-M2.git
-cd DataPulse-M2
+git clone https://github.com/ndiayecheikhna05-max/datapulse-5.git
+cd datapulse-5
 cp .env.example .env        # puis remplir les vrais identifiants (jamais commités)
 docker compose up -d
 ./verify.sh                 # ou : make verify
