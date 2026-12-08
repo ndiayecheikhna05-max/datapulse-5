@@ -12,6 +12,7 @@ from pyspark.sql import functions as F
 from pyspark.sql.types import DoubleType, IntegerType, StringType, StructField, StructType
 
 from spark.streaming.transforms import (
+    GOLD_TEMPS_REEL_COLUMNS,
     compute_historical_baselines,
     compute_windowed_indicators,
     enrich_with_historical_indicators,
@@ -74,26 +75,20 @@ def ensure_tables(spark: SparkSession) -> None:
         ) USING iceberg
     """)
 
-    spark.sql("""
+    colonnes = ",\n            ".join(f"{nom} {typ}" for nom, typ in GOLD_TEMPS_REEL_COLUMNS)
+    spark.sql(f"""
         CREATE TABLE IF NOT EXISTS lakehouse.gold.indicateurs_temps_reel (
-            window_start TIMESTAMP,
-            window_end TIMESTAMP,
-            region STRING,
-            temp_moyenne_c DOUBLE,
-            temp_max_c DOUBLE,
-            humidite_sol_moyenne DOUBLE,
-            precipitation_totale_mm DOUBLE,
-            nb_evenements BIGINT,
-            nb_alertes_secheresse BIGINT,
-            temp_hist_moyenne_c DOUBLE,
-            humidite_sol_hist_moyenne DOUBLE,
-            ecart_temp_historique_c DOUBLE,
-            ecart_humidite_sol_historique DOUBLE,
-            statut_anomalie_climatique STRING,
-            computed_at TIMESTAMP
+            {colonnes}
         ) USING iceberg
         PARTITIONED BY (days(window_start))
     """)
+    # Évolution de schéma Iceberg : une table créée par une version précédente reçoit les
+    # nouvelles colonnes sans réécriture des données (les anciennes colonnes restent, à NULL).
+    existantes = {c.name for c in spark.table("lakehouse.gold.indicateurs_temps_reel").schema}
+    manquantes = [(n, t) for n, t in GOLD_TEMPS_REEL_COLUMNS if n not in existantes]
+    if manquantes:
+        ajout = ", ".join(f"{n} {t}" for n, t in manquantes)
+        spark.sql(f"ALTER TABLE lakehouse.gold.indicateurs_temps_reel ADD COLUMNS ({ajout})")
 
 
 def load_historical_baselines(spark: SparkSession) -> DataFrame:
@@ -103,7 +98,7 @@ def load_historical_baselines(spark: SparkSession) -> DataFrame:
         StructField("mois", IntegerType(), True),
         StructField("heure", IntegerType(), True),
         StructField("temp_hist_moyenne_c", DoubleType(), True),
-        StructField("humidite_sol_hist_moyenne", DoubleType(), True),
+        StructField("humidite_air_hist_moyenne_pct", DoubleType(), True),
     ])
     if spark.catalog.tableExists("lakehouse.silver.mesures_meteo"):
         hist_df = spark.table("lakehouse.silver.mesures_meteo")
@@ -121,22 +116,36 @@ def write_silver_batch(batch_df: DataFrame, _batch_id: int) -> None:
         rejected_df.writeTo("lakehouse.silver.quarantaine").append()
 
 
+_BASELINES: DataFrame | None = None
+
+
 def upsert_gold_batch(batch_df: DataFrame, _batch_id: int) -> None:
-    """Met à jour gold.indicateurs_temps_reel par (window_start, window_end, region)."""
+    """Croise le micro-batch avec les normales ERA5 puis met à jour gold.indicateurs_temps_reel.
+
+    Le croisement est fait ici, sur un DataFrame statique, plutôt que dans le flux : une jointure
+    après une agrégation en streaming n'est pas garantie selon le mode de sortie.
+    """
     if batch_df.isEmpty():
         return
     spark = batch_df.sparkSession
-    batch_df.createOrReplaceTempView("tmp_indicateurs_tr")
-    spark.sql("""
+    enrichi = enrich_with_historical_indicators(batch_df, _BASELINES).select(
+        *[nom for nom, _ in GOLD_TEMPS_REEL_COLUMNS]
+    )
+    enrichi.createOrReplaceTempView("tmp_indicateurs_tr")
+    noms = [nom for nom, _ in GOLD_TEMPS_REEL_COLUMNS]
+    maj = ", ".join(f"target.{n} = src.{n}" for n in noms)
+    cols = ", ".join(noms)
+    vals = ", ".join(f"src.{n}" for n in noms)
+    spark.sql(f"""
         MERGE INTO lakehouse.gold.indicateurs_temps_reel AS target
         USING tmp_indicateurs_tr AS src
         ON target.window_start = src.window_start
            AND target.window_end = src.window_end
            AND target.region = src.region
-        WHEN MATCHED THEN UPDATE SET *
-        WHEN NOT MATCHED THEN INSERT *
+        WHEN MATCHED THEN UPDATE SET {maj}
+        WHEN NOT MATCHED THEN INSERT ({cols}) VALUES ({vals})
     """)
-    push_to_mongo(batch_df)
+    push_to_mongo(enrichi)
 
 
 def push_to_mongo(batch_df: DataFrame) -> None:
@@ -192,15 +201,16 @@ def main() -> None:
         .start()
     )
 
-    baselines_df = load_historical_baselines(spark)
+    global _BASELINES
+    _BASELINES = load_historical_baselines(spark).cache()
     valid_for_gold, _ = validate_and_pseudonymize(parsed_stream, HASH_SALT)
     indicators_stream = compute_windowed_indicators(valid_for_gold)
-    enriched_stream = enrich_with_historical_indicators(indicators_stream, baselines_df)
 
     gold_query = (
-        enriched_stream.writeStream.outputMode("update")
+        indicators_stream.writeStream.outputMode("update")
         .foreachBatch(upsert_gold_batch)
-        .option("checkpointLocation", f"{CHECKPOINT_BASE}/gold_indicateurs")
+        # Nouveau point de reprise : la fenêtre est passée de 5 min à 1 h glissante (état incompatible).
+        .option("checkpointLocation", f"{CHECKPOINT_BASE}/gold_indicateurs_v2")
         .trigger(processingTime=TRIGGER_INTERVAL)
         .start()
     )

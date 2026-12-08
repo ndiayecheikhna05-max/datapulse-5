@@ -72,47 +72,89 @@ def validate_and_pseudonymize(df: DataFrame, salt: str) -> tuple[DataFrame, Data
     return valid, rejected
 
 
+TYPE_PREVISION = "prevision"
+TYPE_CAPTEUR = "capteur"
+SEUIL_SECHERESSE_M3M3 = 0.12
+
+
+def _derniere_valeur_prevision(col: str):
+    """Dernière valeur de `col` issue des prévisions Open-Meteo dans la fenêtre.
+
+    max() sur une structure (ts_event, valeur) renvoie la ligne la plus récente ; les lignes
+    qui ne sont pas des prévisions donnent NULL et sont ignorées.
+    """
+    est_prevision = F.col("type") == TYPE_PREVISION
+    return F.max(F.when(est_prevision, F.struct(F.col("ts_event"), F.col(col).alias("v"))))
+
+
 def compute_windowed_indicators(
     valid_df: DataFrame,
-    watermark: str = "5 minutes",
-    window_duration: str = "5 minutes",
+    watermark: str = "20 minutes",
+    window_duration: str = "1 hour",
+    slide_duration: str = "15 minutes",
 ) -> DataFrame:
-    """Calcule >= 3 indicateurs temps réel par fenêtre glissante/fixe et région avec watermark."""
+    """C2 – Indicateurs temps réel par région, sur une fenêtre glissante d'1 h (pas de 15 min).
+
+    Chaque mesure vient d'une seule source, pour ne jamais mélanger réel et simulé :
+      - température et pluie : prévisions Open-Meteo (`type = "prevision"`, toutes les 15 min) ;
+      - humidité du sol et alertes sécheresse : capteurs de parcelles simulés (`type = "capteur"`).
+
+    Indicateurs (numérotation de la fiche de cadrage v2) :
+      1. `temp_actuelle_c`        : dernière température Open-Meteo de la fenêtre ;
+      2. `temp_max_1h_c`          : température maximale Open-Meteo sur l'heure ;
+      3. `pluie_1h_mm`            : pluie cumulée sur l'heure (4 relevés de 15 min) ;
+      4. `humidite_sol_moyenne`   : humidité du sol moyenne des parcelles ;
+      5. `nb_alertes_secheresse`  : nombre de parcelles distinctes sous 0,12 m³/m³.
+    `nb_evenements` est une mesure technique (débit), utilisée par verify.sh, pas un indicateur.
+    """
+    est_prevision = F.col("type") == TYPE_PREVISION
+    est_capteur = F.col("type") == TYPE_CAPTEUR
+    derniere_temp = _derniere_valeur_prevision("temperature_c")
+    derniere_hum_air = _derniere_valeur_prevision("humidite_air_pct")
     return (
         valid_df.withWatermark("ts_event", watermark)
-        .groupBy(F.window("ts_event", window_duration).alias("fenetre"), F.col("region"))
+        .groupBy(F.window("ts_event", window_duration, slide_duration).alias("fenetre"), F.col("region"))
         .agg(
-            F.round(F.avg("temperature_c"), 2).alias("temp_moyenne_c"),
-            F.round(F.max("temperature_c"), 2).alias("temp_max_c"),
-            F.round(F.avg("humidite_sol_m3m3"), 3).alias("humidite_sol_moyenne"),
-            F.round(F.sum(F.coalesce("precipitation_mm", F.lit(0.0))), 2).alias("precipitation_totale_mm"),
+            derniere_temp.alias("_derniere_temp"),
+            derniere_hum_air.alias("_derniere_hum_air"),
+            F.round(F.max(F.when(est_prevision, F.col("temperature_c"))), 2).alias("temp_max_1h_c"),
+            F.round(F.sum(F.when(est_prevision, F.col("precipitation_mm"))), 2).alias("pluie_1h_mm"),
+            F.round(F.avg(F.when(est_capteur, F.col("humidite_sol_m3m3"))), 3).alias("humidite_sol_moyenne"),
+            F.approx_count_distinct(
+                F.when(est_capteur & (F.col("humidite_sol_m3m3") < SEUIL_SECHERESSE_M3M3), F.col("parcelle_id"))
+            ).alias("nb_alertes_secheresse"),
             F.count("*").alias("nb_evenements"),
-            F.sum(F.when(F.col("humidite_sol_m3m3") < 0.12, 1).otherwise(0)).alias("nb_alertes_secheresse"),
         )
         .select(
             F.col("fenetre.start").alias("window_start"),
             F.col("fenetre.end").alias("window_end"),
             "region",
-            "temp_moyenne_c",
-            "temp_max_c",
+            F.col("_derniere_temp.ts_event").alias("ts_derniere_prevision"),
+            F.round(F.col("_derniere_temp.v"), 2).alias("temp_actuelle_c"),
+            "temp_max_1h_c",
+            "pluie_1h_mm",
+            F.round(F.col("_derniere_hum_air.v"), 1).alias("humidite_air_actuelle_pct"),
             "humidite_sol_moyenne",
-            "precipitation_totale_mm",
+            F.col("nb_alertes_secheresse").cast("long").alias("nb_alertes_secheresse"),
             "nb_evenements",
-            "nb_alertes_secheresse",
             F.current_timestamp().alias("computed_at"),
         )
     )
 
 
 def compute_historical_baselines(hist_df: DataFrame) -> DataFrame:
-    """C3 – Calcule les normales climatiques historiques par (region, mois, heure) depuis 1990."""
+    """C3 – Normales historiques ERA5 (depuis 1990) par (région, mois, heure UTC).
+
+    Seules des grandeurs réellement mesurées par Open-Meteo sont comparées : température de l'air
+    et humidité relative de l'air. L'humidité du sol des capteurs simulés n'est pas comparée à ERA5.
+    """
     return (
         hist_df.withColumn("mois", F.month("ts_event"))
         .withColumn("heure", F.hour("ts_event"))
         .groupBy("region", "mois", "heure")
         .agg(
             F.round(F.avg("temperature_c"), 2).alias("temp_hist_moyenne_c"),
-            F.round(F.avg("humidite_sol_m3m3"), 3).alias("humidite_sol_hist_moyenne"),
+            F.round(F.avg("humidite_air_pct"), 1).alias("humidite_air_hist_moyenne_pct"),
         )
     )
 
@@ -121,35 +163,54 @@ def enrich_with_historical_indicators(
     stream_indicators_df: DataFrame,
     baselines_df: DataFrame,
 ) -> DataFrame:
-    """C3 – Croise les indicateurs temps réel avec les normales historiques (flux x historique).
+    """C3 – Croise les mesures Open-Meteo en direct avec les normales ERA5 (flux x historique).
 
-    Produit 2 indicateurs croisés :
-      1. `ecart_temp_historique_c` : écart de température temps réel vs moyenne historique même mois/heure.
-      2. `ecart_humidite_sol_historique` : anomalie d'humidité du sol vs moyenne historique même mois/heure,
-         accompagnée d'un `statut_anomalie_climatique`.
+    Indicateurs croisés (fiche de cadrage v2) :
+      6. `ecart_temp_historique_c` : température actuelle - normale (même région, mois, heure) ;
+      7. `ecart_humidite_air_historique_pct` : humidité de l'air actuelle - normale.
+    La référence est l'heure de la dernière prévision reçue dans la fenêtre.
     """
-    avec_cles = stream_indicators_df.withColumn("mois", F.month("window_start")).withColumn(
-        "heure", F.hour("window_start")
+    avec_cles = stream_indicators_df.withColumn("mois", F.month("ts_derniere_prevision")).withColumn(
+        "heure", F.hour("ts_derniere_prevision")
     )
-    joint = avec_cles.join(
-        F.broadcast(baselines_df),
-        on=["region", "mois", "heure"],
-        how="left",
-    )
-    ecart_temp = F.round(F.col("temp_moyenne_c") - F.col("temp_hist_moyenne_c"), 2)
-    ecart_sol = F.round(F.col("humidite_sol_moyenne") - F.col("humidite_sol_hist_moyenne"), 3)
+    joint = avec_cles.join(F.broadcast(baselines_df), on=["region", "mois", "heure"], how="left")
+    ecart_temp = F.round(F.col("temp_actuelle_c") - F.col("temp_hist_moyenne_c"), 2)
+    ecart_hum = F.round(F.col("humidite_air_actuelle_pct") - F.col("humidite_air_hist_moyenne_pct"), 1)
 
     statut = (
-        F.when(ecart_temp.isNull() & ecart_sol.isNull(), F.lit("reference_indisponible"))
-        .when((ecart_temp >= 2.0) & (ecart_sol <= -0.05), F.lit("canicule_secheresse"))
+        F.when(ecart_temp.isNull() & ecart_hum.isNull(), F.lit("reference_indisponible"))
+        .when((ecart_temp >= 2.0) & (ecart_hum <= -10.0), F.lit("chaud_et_sec"))
         .when(ecart_temp >= 2.0, F.lit("exces_thermique"))
-        .when(ecart_sol <= -0.05, F.lit("deficit_hydrique"))
+        .when(ecart_hum <= -10.0, F.lit("air_plus_sec"))
+        .when(ecart_temp <= -2.0, F.lit("plus_frais"))
         .otherwise(F.lit("normal"))
     )
 
     return (
         joint.withColumn("ecart_temp_historique_c", ecart_temp)
-        .withColumn("ecart_humidite_sol_historique", ecart_sol)
+        .withColumn("ecart_humidite_air_historique_pct", ecart_hum)
         .withColumn("statut_anomalie_climatique", statut)
         .drop("mois", "heure")
     )
+
+
+# Colonnes de gold.indicateurs_temps_reel, dans l'ordre (utilisées par le job et les tests).
+GOLD_TEMPS_REEL_COLUMNS = [
+    ("window_start", "TIMESTAMP"),
+    ("window_end", "TIMESTAMP"),
+    ("region", "STRING"),
+    ("ts_derniere_prevision", "TIMESTAMP"),
+    ("temp_actuelle_c", "DOUBLE"),
+    ("temp_max_1h_c", "DOUBLE"),
+    ("pluie_1h_mm", "DOUBLE"),
+    ("humidite_air_actuelle_pct", "DOUBLE"),
+    ("humidite_sol_moyenne", "DOUBLE"),
+    ("nb_alertes_secheresse", "BIGINT"),
+    ("nb_evenements", "BIGINT"),
+    ("temp_hist_moyenne_c", "DOUBLE"),
+    ("humidite_air_hist_moyenne_pct", "DOUBLE"),
+    ("ecart_temp_historique_c", "DOUBLE"),
+    ("ecart_humidite_air_historique_pct", "DOUBLE"),
+    ("statut_anomalie_climatique", "STRING"),
+    ("computed_at", "TIMESTAMP"),
+]

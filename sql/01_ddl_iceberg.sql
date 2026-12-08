@@ -176,15 +176,27 @@ CREATE TABLE IF NOT EXISTS lakehouse.gold.normales_1990_2020 (
 USING iceberg
 PARTITIONED BY (region);
 
+-- Écrite par le job de streaming (spark/streaming/streaming_job.py, même schéma).
+-- Indicateurs 1 à 7 de la fiche de cadrage v2 : température et pluie viennent d'Open-Meteo,
+-- l'humidité du sol des capteurs simulés ; écarts calculés contre les normales ERA5.
 CREATE TABLE IF NOT EXISTS lakehouse.gold.indicateurs_temps_reel (
-    fenetre_debut       TIMESTAMP,
-    fenetre_fin         TIMESTAMP,
-    region              STRING,
-    temp_moyenne_5m_c   DOUBLE,
-    nb_alertes_chaleur  BIGINT,
-    humidite_sol_moy    DOUBLE,
-    cumul_pluie_5m_mm   DOUBLE,
-    updated_at          TIMESTAMP
+    window_start                      TIMESTAMP,
+    window_end                        TIMESTAMP,
+    region                            STRING,
+    ts_derniere_prevision             TIMESTAMP,
+    temp_actuelle_c                   DOUBLE,
+    temp_max_1h_c                     DOUBLE,
+    pluie_1h_mm                       DOUBLE,
+    humidite_air_actuelle_pct         DOUBLE,
+    humidite_sol_moyenne              DOUBLE,
+    nb_alertes_secheresse             BIGINT,
+    nb_evenements                     BIGINT,
+    temp_hist_moyenne_c               DOUBLE,
+    humidite_air_hist_moyenne_pct     DOUBLE,
+    ecart_temp_historique_c           DOUBLE,
+    ecart_humidite_air_historique_pct DOUBLE,
+    statut_anomalie_climatique        STRING,
+    computed_at                       TIMESTAMP
 )
 USING iceberg
-PARTITIONED BY (days(fenetre_debut), region);
+PARTITIONED BY (days(window_start));

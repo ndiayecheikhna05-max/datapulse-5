@@ -82,99 +82,103 @@ def test_parse_et_validation_separent_anomalies_et_pseudonymisent(spark):
     assert motifs == ["humidite_sol_m3m3 hors bornes", "region manquant"]
 
 
-def test_compute_windowed_indicators_calcule_les_metriques_par_region(spark):
-    events = [
-        {
-            "event_id": "e1",
-            "type": "capteur",
-            "source": "capteur_simule",
-            "ts_event": "2026-12-04T15:01:00.000Z",
-            "ts_emission": None,
-            "region": "Ziguinchor",
-            "localite_code": "ziguinchor",
-            "parcelle_id": "PARC-0010",
-            "agriculteur_id": "AGR-00010",
-            "culture": "riz",
-            "temperature_c": 32.0,
-            "humidite_air_pct": 70.0,
-            "humidite_sol_m3m3": 0.10,  # alerte secheresse (< 0.12)
-            "precipitation_mm": 2.0,
-            "vent_kmh": 9.0,
-        },
-        {
-            "event_id": "e2",
-            "type": "capteur",
-            "source": "capteur_simule",
-            "ts_event": "2026-12-04T15:03:00.000Z",
-            "ts_emission": None,
-            "region": "Ziguinchor",
-            "localite_code": "ziguinchor",
-            "parcelle_id": "PARC-0011",
-            "agriculteur_id": "AGR-00011",
-            "culture": "riz",
-            "temperature_c": 36.0,
-            "humidite_air_pct": 60.0,
-            "humidite_sol_m3m3": 0.20,
-            "precipitation_mm": 1.5,
-            "vent_kmh": 11.0,
-        },
-    ]
+def _evt(event_id, type_, ts, region="Ziguinchor", **valeurs):
+    base = {
+        "event_id": event_id,
+        "type": type_,
+        "source": "open-meteo-forecast" if type_ == "prevision" else "capteur_simule",
+        "ts_event": ts,
+        "ts_emission": None,
+        "region": region,
+        "localite_code": region.lower(),
+        "parcelle_id": None,
+        "agriculteur_id": None,
+        "culture": None,
+        "temperature_c": 30.0,
+        "humidite_air_pct": 50.0,
+        "humidite_sol_m3m3": None,
+        "precipitation_mm": 0.0,
+        "vent_kmh": 10.0,
+    }
+    base.update(valeurs)
+    return base
+
+
+def _indicateurs(spark, events):
     raw_df = spark.createDataFrame([(json.dumps(e),) for e in events], ["value"])
-    parsed = parse_kafka_events(raw_df)
-    valid, _ = validate_and_pseudonymize(parsed, salt="test-salt")
-    ind = compute_windowed_indicators(valid).collect()
+    valid, _ = validate_and_pseudonymize(parse_kafka_events(raw_df), salt="test-salt")
+    return compute_windowed_indicators(valid)
 
-    assert len(ind) == 1
-    row = ind[0]
+
+def _fenetre(rows, debut):
+    return next(r for r in rows if r.window_start.strftime("%H:%M") == debut)
+
+
+def test_indicateurs_temps_reel_separent_open_meteo_et_capteurs(spark):
+    events = [
+        # Prévisions Open-Meteo : seules sources de la température et de la pluie.
+        _evt("p1", "prevision", "2026-12-04T15:00:00.000Z", temperature_c=33.0, precipitation_mm=0.5, humidite_air_pct=40.0),
+        _evt("p2", "prevision", "2026-12-04T15:15:00.000Z", temperature_c=35.0, precipitation_mm=1.0, humidite_air_pct=35.0),
+        _evt("p3", "prevision", "2026-12-04T15:30:00.000Z", temperature_c=34.0, precipitation_mm=0.0, humidite_air_pct=38.0),
+        # Capteurs simulés : leur température (60 °C) et leur pluie ne doivent jamais être utilisées.
+        _evt("c1", "capteur", "2026-12-04T15:20:00.000Z", parcelle_id="PARC-1", agriculteur_id="AGR-1",
+             temperature_c=59.0, precipitation_mm=50.0, humidite_sol_m3m3=0.10),
+        _evt("c2", "capteur", "2026-12-04T15:25:00.000Z", parcelle_id="PARC-1", agriculteur_id="AGR-1",
+             temperature_c=59.0, precipitation_mm=50.0, humidite_sol_m3m3=0.08),
+        _evt("c3", "capteur", "2026-12-04T15:35:00.000Z", parcelle_id="PARC-2", agriculteur_id="AGR-2",
+             temperature_c=59.0, precipitation_mm=50.0, humidite_sol_m3m3=0.20),
+    ]
+    rows = _indicateurs(spark, events).collect()
+    # Fenêtre glissante d'1 h, pas de 15 min : la fenêtre 15:00-16:00 contient tous les événements.
+    row = _fenetre(rows, "15:00")
     assert row.region == "Ziguinchor"
-    assert row.temp_moyenne_c == 34.0
-    assert row.temp_max_c == 36.0
-    assert row.humidite_sol_moyenne == 0.15
-    assert row.precipitation_totale_mm == 3.5
-    assert row.nb_evenements == 2
-    assert row.nb_alertes_secheresse == 1
+    assert row.temp_actuelle_c == 34.0          # dernière prévision (15:30)
+    assert row.temp_max_1h_c == 35.0            # jamais les 59 °C des capteurs
+    assert row.pluie_1h_mm == 1.5               # jamais les 50 mm des capteurs
+    assert row.humidite_air_actuelle_pct == 38.0
+    assert row.humidite_sol_moyenne == round((0.10 + 0.08 + 0.20) / 3, 3)
+    assert row.nb_alertes_secheresse == 1       # PARC-1 compté une seule fois
+    assert row.nb_evenements == 6
+    assert row.ts_derniere_prevision.strftime("%H:%M") == "15:30"
 
 
-def test_indicateurs_croises_flux_x_historique(spark):
+def test_fenetre_sans_prevision_donne_temperature_nulle(spark):
+    events = [
+        _evt("c1", "capteur", "2026-12-04T15:05:00.000Z", parcelle_id="PARC-1", agriculteur_id="AGR-1",
+             temperature_c=59.0, humidite_sol_m3m3=0.30),
+    ]
+    row = _fenetre(_indicateurs(spark, events).collect(), "15:00")
+    assert row.temp_actuelle_c is None
+    assert row.temp_max_1h_c is None
+    assert row.humidite_sol_moyenne == 0.3
+    assert row.nb_alertes_secheresse == 0
+
+
+def test_indicateurs_croises_open_meteo_x_normales_era5(spark):
     hist_rows = [
-        ("Ziguinchor", "2020-12-04 15:00:00", 30.0, 0.25),
-        ("Ziguinchor", "2021-12-04 15:00:00", 30.0, 0.25),
+        ("Ziguinchor", "2020-12-04 15:00:00", 30.0, 50.0),
+        ("Ziguinchor", "2021-12-10 15:00:00", 30.0, 50.0),
+        ("Ziguinchor", "2021-12-10 09:00:00", 20.0, 90.0),  # autre heure : ignorée
     ]
     hist_df = (
-        spark.createDataFrame(hist_rows, ["region", "ts_str", "temperature_c", "humidite_sol_m3m3"])
+        spark.createDataFrame(hist_rows, ["region", "ts_str", "temperature_c", "humidite_air_pct"])
         .withColumn("ts_event", F.to_timestamp("ts_str"))
         .drop("ts_str")
     )
     baselines = compute_historical_baselines(hist_df)
 
-    stream_events = [
-        {
-            "event_id": "e1",
-            "type": "capteur",
-            "source": "capteur_simule",
-            "ts_event": "2026-12-04T15:05:00.000Z",
-            "ts_emission": None,
-            "region": "Ziguinchor",
-            "localite_code": "ziguinchor",
-            "parcelle_id": "PARC-0020",
-            "agriculteur_id": "AGR-00020",
-            "culture": "riz",
-            "temperature_c": 34.0,
-            "humidite_air_pct": 55.0,
-            "humidite_sol_m3m3": 0.15,
-            "precipitation_mm": 0.0,
-            "vent_kmh": 10.0,
-        }
+    events = [
+        _evt("p1", "prevision", "2026-12-04T15:15:00.000Z", temperature_c=34.0, humidite_air_pct=35.0),
+        _evt("c1", "capteur", "2026-12-04T15:20:00.000Z", parcelle_id="PARC-1", agriculteur_id="AGR-1",
+             temperature_c=59.0, humidite_sol_m3m3=0.05),
     ]
-    raw_df = spark.createDataFrame([(json.dumps(e),) for e in stream_events], ["value"])
-    valid, _ = validate_and_pseudonymize(parse_kafka_events(raw_df), salt="test-salt")
-    ind = compute_windowed_indicators(valid)
-    enriched = enrich_with_historical_indicators(ind, baselines).collect()
+    ind = _indicateurs(spark, events)
+    rows = enrich_with_historical_indicators(ind, baselines).collect()
+    row = _fenetre(rows, "15:00")
 
-    assert len(enriched) == 1
-    row = enriched[0]
     assert row.temp_hist_moyenne_c == 30.0
-    assert row.ecart_temp_historique_c == 4.0
-    assert row.humidite_sol_hist_moyenne == 0.25
-    assert row.ecart_humidite_sol_historique == -0.1
-    assert row.statut_anomalie_climatique == "canicule_secheresse"
+    assert row.ecart_temp_historique_c == 4.0                 # 34 (Open-Meteo) - 30 (ERA5)
+    assert row.humidite_air_hist_moyenne_pct == 50.0
+    assert row.ecart_humidite_air_historique_pct == -15.0
+    assert row.statut_anomalie_climatique == "chaud_et_sec"
+    assert "ecart_humidite_sol_historique" not in row.asDict()  # plus de croisement avec le simulé
