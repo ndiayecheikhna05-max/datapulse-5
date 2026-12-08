@@ -27,7 +27,7 @@ echo "=== DataPulse – vérification du $(date '+%Y-%m-%d %H:%M:%S %Z') ==="
 # ---------------------------------------------------------------- 1. services
 echo "1. Services actifs"
 for svc in proxy kafka kafdrop producer namenode datanode postgres spark-master spark-worker \
-           airflow-webserver airflow-scheduler mongodb metabase; do
+           airflow-webserver airflow-scheduler mongodb metabase spark-streaming api; do
   etat=$(docker inspect -f '{{.State.Status}}{{if .State.Health}} ({{.State.Health.Status}}){{end}}' "$svc" 2>/dev/null)
   case "$etat" in
     running|"running (healthy)") ok "$svc" ;;

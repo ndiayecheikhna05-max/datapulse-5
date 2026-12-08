@@ -85,8 +85,8 @@ def run_quality_suite(spark: SparkSession, mode: str = "batch", max_age_minutes:
 
     if mode in ("streaming", "all"):
         df_stream = spark.table("lakehouse.gold.indicateurs_temps_reel")
-        check_no_nulls(df_stream, ["fenetre_debut", "region", "updated_at"])
-        check_streaming_liveness(df_stream, ts_col="updated_at", max_age_minutes=5)
+        check_no_nulls(df_stream, ["window_start", "region", "computed_at"])
+        check_streaming_liveness(df_stream, ts_col="computed_at", max_age_minutes=5)
 
 
 if __name__ == "__main__":

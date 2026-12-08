@@ -100,7 +100,7 @@ def build_dag():
 
         t_load_nosql = BashOperator(
             task_id="load_nosql_serving",
-            bash_command="python -m serving.load_batch --date {{ ds }}",
+            bash_command="spark-submit /opt/datapulse/serving/load_mongo.py",
         )
 
         t_ingest >> t_bronze_silver >> t_silver_gold >> t_quality_batch >> t_load_nosql

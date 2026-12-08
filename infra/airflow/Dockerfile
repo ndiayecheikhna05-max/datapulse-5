@@ -17,7 +17,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 USER airflow
-RUN pip install --no-cache-dir "pyspark==${SPARK_VERSION}" "requests>=2.31"
+RUN pip install --no-cache-dir "pyspark==${SPARK_VERSION}" "requests>=2.31" "pymongo>=4.6"
 
 # Mêmes connecteurs que l'image Spark (Iceberg, PostgreSQL, Kafka), ajoutés au client.
 # (en tant qu'airflow : PySpark est installé dans le dossier de cet utilisateur)

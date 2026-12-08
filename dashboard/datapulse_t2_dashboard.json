@@ -1,6 +1,6 @@
 {
   "name": "DataPulse T2 - Climat et agriculture au Sénégal",
-  "description": "Comparaison temps réel vs normales historiques (depuis 1990) pour les 14 régions du Sénégal.",
+  "description": "10 indicateurs : 5 temps réel, 2 croisés flux x historique ERA5, 3 batch (fiche de cadrage v2). Température et pluie : Open-Meteo ; humidité du sol : capteurs simulés.",
   "refresh_interval_seconds": 60,
   "parameters": [
     {
@@ -18,13 +18,13 @@
       "size_x": 6,
       "size_y": 4,
       "card": {
-        "name": "1. Température moyenne temps réel (°C) par région",
+        "name": "1. Température actuelle par région (°C, Open-Meteo)",
         "display": "bar",
         "dataset_query": {
           "type": "native",
           "native": {
             "collection": "resume_regions",
-            "query": "[{\"$project\": {\"region\": 1, \"temp_moyenne_c\": 1}}, {\"$sort\": {\"temp_moyenne_c\": -1}}]"
+            "query": "[{\"$project\": {\"region\": 1, \"temp_actuelle_c\": 1, \"ts_derniere_prevision\": 1}}, {\"$sort\": {\"temp_actuelle_c\": -1}}]"
           }
         }
       }
@@ -36,13 +36,13 @@
       "size_x": 6,
       "size_y": 4,
       "card": {
-        "name": "2. Température maximale temps réel (°C) par région",
+        "name": "2. Température maximale de la dernière heure (°C, Open-Meteo)",
         "display": "row",
         "dataset_query": {
           "type": "native",
           "native": {
             "collection": "resume_regions",
-            "query": "[{\"$project\": {\"region\": 1, \"temp_max_c\": 1}}, {\"$sort\": {\"temp_max_c\": -1}}]"
+            "query": "[{\"$project\": {\"region\": 1, \"temp_max_1h_c\": 1}}, {\"$sort\": {\"temp_max_1h_c\": -1}}]"
           }
         }
       }
@@ -54,13 +54,13 @@
       "size_x": 6,
       "size_y": 4,
       "card": {
-        "name": "3. Humidité du sol moyenne (m3/m3) par région",
+        "name": "3. Pluie cumulée sur la dernière heure (mm, Open-Meteo)",
         "display": "bar",
         "dataset_query": {
           "type": "native",
           "native": {
             "collection": "resume_regions",
-            "query": "[{\"$project\": {\"region\": 1, \"humidite_sol_moyenne\": 1}}, {\"$sort\": {\"humidite_sol_moyenne\": 1}}]"
+            "query": "[{\"$project\": {\"region\": 1, \"pluie_1h_mm\": 1}}, {\"$sort\": {\"pluie_1h_mm\": -1}}]"
           }
         }
       }
@@ -72,13 +72,13 @@
       "size_x": 6,
       "size_y": 4,
       "card": {
-        "name": "4. Précipitations cumulées sur la fenêtre (mm)",
+        "name": "4. Humidité du sol moyenne des parcelles (m³/m³, capteurs simulés)",
         "display": "bar",
         "dataset_query": {
           "type": "native",
           "native": {
-            "collection": "indicateurs_temps_reel",
-            "query": "[{\"$sort\": {\"window_start\": -1}}, {\"$limit\": 140}, {\"$group\": {\"_id\": \"$region\", \"precipitation_totale_mm\": {\"$sum\": \"$precipitation_totale_mm\"}}}]"
+            "collection": "resume_regions",
+            "query": "[{\"$project\": {\"region\": 1, \"humidite_sol_moyenne\": 1}}, {\"$sort\": {\"humidite_sol_moyenne\": 1}}]"
           }
         }
       }
@@ -90,13 +90,13 @@
       "size_x": 6,
       "size_y": 4,
       "card": {
-        "name": "5. Activité capteurs (événements reçus par fenêtre)",
-        "display": "line",
+        "name": "5. Parcelles en alerte sécheresse (humidité du sol < 0,12)",
+        "display": "table",
         "dataset_query": {
           "type": "native",
           "native": {
-            "collection": "indicateurs_temps_reel",
-            "query": "[{\"$group\": {\"_id\": \"$window_start\", \"nb_evenements\": {\"$sum\": \"$nb_evenements\"}}}, {\"$sort\": {\"_id\": 1}}]"
+            "collection": "resume_regions",
+            "query": "[{\"$project\": {\"region\": 1, \"nb_alertes_secheresse\": 1}}, {\"$sort\": {\"nb_alertes_secheresse\": -1}}]"
           }
         }
       }
@@ -108,13 +108,13 @@
       "size_x": 6,
       "size_y": 4,
       "card": {
-        "name": "6. Alertes sécheresse actives (humidité sol < 0.12)",
-        "display": "scalar",
+        "name": "6. Écart de température vs normale 1990-2025 sur les dernières 24 h (°C)",
+        "display": "line",
         "dataset_query": {
           "type": "native",
           "native": {
-            "collection": "resume_regions",
-            "query": "[{\"$group\": {\"_id\": null, \"total_alertes\": {\"$sum\": \"$nb_alertes_secheresse\"}}}]"
+            "collection": "indicateurs_temps_reel",
+            "query": "[{\"$sort\": {\"window_start\": -1}}, {\"$limit\": 1344}, {\"$project\": {\"region\": 1, \"window_end\": 1, \"ecart_temp_historique_c\": 1, \"statut_anomalie_climatique\": 1}}, {\"$sort\": {\"window_end\": 1}}]"
           }
         }
       }
@@ -124,15 +124,15 @@
       "row": 12,
       "col": 0,
       "size_x": 6,
-      "size_y": 5,
+      "size_y": 4,
       "card": {
-        "name": "7. Écart température temps réel vs normale 1990 (°C)",
+        "name": "7. Écart d'humidité de l'air vs normale 1990-2025 (points de %)",
         "display": "table",
         "dataset_query": {
           "type": "native",
           "native": {
             "collection": "resume_regions",
-            "query": "[{\"$project\": {\"region\": 1, \"temp_moyenne_c\": 1, \"temp_hist_moyenne_c\": 1, \"ecart_temp_historique_c\": 1}}, {\"$sort\": {\"ecart_temp_historique_c\": -1}}]"
+            "query": "[{\"$project\": {\"region\": 1, \"humidite_air_actuelle_pct\": 1, \"humidite_air_hist_moyenne_pct\": 1, \"ecart_humidite_air_historique_pct\": 1}}, {\"$sort\": {\"ecart_humidite_air_historique_pct\": 1}}]"
           }
         }
       }
@@ -142,15 +142,51 @@
       "row": 12,
       "col": 6,
       "size_x": 6,
-      "size_y": 5,
+      "size_y": 4,
       "card": {
-        "name": "8. Anomalie humidité du sol vs normale 1990 & tendance batch",
-        "display": "table",
+        "name": "8. Température moyenne mensuelle par région depuis 1990 (°C)",
+        "display": "line",
         "dataset_query": {
           "type": "native",
           "native": {
             "collection": "indicateurs_batch",
-            "query": "[{\"$sort\": {\"date_ref\": -1}}, {\"$limit\": 140}, {\"$project\": {\"region\": 1, \"date_ref\": 1, \"temp_moyenne_c\": 1, \"precipitation_totale_mm\": 1, \"humidite_sol_moyenne\": 1}}]"
+            "query": "[{\"$match\": {\"granularity\": \"mensuel\"}}, {\"$project\": {\"region\": 1, \"date_ref\": 1, \"temp_moyenne_c\": 1}}, {\"$sort\": {\"date_ref\": 1}}]"
+          }
+        }
+      }
+    },
+    {
+      "id": 9,
+      "row": 16,
+      "col": 0,
+      "size_x": 6,
+      "size_y": 4,
+      "card": {
+        "name": "9. Jours au-dessus de 40 °C par an et par région",
+        "display": "bar",
+        "dataset_query": {
+          "type": "native",
+          "native": {
+            "collection": "indicateurs_batch",
+            "query": "[{\"$match\": {\"granularity\": \"mensuel\"}}, {\"$group\": {\"_id\": {\"region\": \"$region\", \"annee\": \"$annee\"}, \"nb_jours_sup_40c\": {\"$sum\": \"$nb_jours_sup_40c\"}}}, {\"$project\": {\"_id\": 0, \"region\": \"$_id.region\", \"annee\": \"$_id.annee\", \"nb_jours_sup_40c\": 1}}, {\"$sort\": {\"annee\": 1}}]"
+          }
+        }
+      }
+    },
+    {
+      "id": 10,
+      "row": 16,
+      "col": 6,
+      "size_x": 6,
+      "size_y": 4,
+      "card": {
+        "name": "10. Cumul de pluie de l'hivernage (juin-octobre) par année et par région (mm)",
+        "display": "line",
+        "dataset_query": {
+          "type": "native",
+          "native": {
+            "collection": "indicateurs_batch",
+            "query": "[{\"$match\": {\"granularity\": \"hivernage\"}}, {\"$project\": {\"region\": 1, \"annee\": 1, \"cumul_pluie_hivernage_mm\": 1}}, {\"$sort\": {\"annee\": 1}}]"
           }
         }
       }

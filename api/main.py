@@ -51,16 +51,16 @@ def indicateurs_regions(
 
 @router.get("/indicateurs/anomalies")
 def indicateurs_anomalies(db=Depends(get_db)) -> dict[str, Any]:
-    """Indicateur 2 : écarts flux temps réel vs normales historiques depuis 1990."""
+    """Indicateurs croisés 6 et 7 : écarts Open-Meteo en direct vs normales ERA5 depuis 1990."""
     projection = {
         "_id": 0,
         "region": 1,
-        "temp_moyenne_c": 1,
+        "temp_actuelle_c": 1,
         "temp_hist_moyenne_c": 1,
         "ecart_temp_historique_c": 1,
-        "humidite_sol_moyenne": 1,
-        "humidite_sol_hist_moyenne": 1,
-        "ecart_humidite_sol_historique": 1,
+        "humidite_air_actuelle_pct": 1,
+        "humidite_air_hist_moyenne_pct": 1,
+        "ecart_humidite_air_historique_pct": 1,
         "statut_anomalie_climatique": 1,
     }
     docs = list(db["resume_regions"].find({}, projection).sort("ecart_temp_historique_c", -1))

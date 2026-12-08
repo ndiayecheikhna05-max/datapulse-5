@@ -1,6 +1,7 @@
 """C4 – Chargement des indicateurs Gold (Iceberg) vers MongoDB (serving).
 
-Lit les tables Iceberg (`gold.indicateurs_temps_reel` et, si disponible, `gold.fait_mesure_meteo`)
+Lit les tables Iceberg (`gold.indicateurs_temps_reel`, `gold.indicateurs_mensuels_region`,
+`gold.indicateurs_hivernage`)
 et effectue un upsert idempotent dans MongoDB (`indicateurs_temps_reel`, `resume_regions`,
 `indicateurs_batch`).
 
@@ -14,31 +15,40 @@ from datetime import datetime, timezone
 from typing import Any
 
 
+# Champs temps réel servis au tableau de bord (indicateurs 1 à 7 de la fiche de cadrage v2).
+CHAMPS_TEMPS_REEL = [
+    "ts_derniere_prevision",
+    "temp_actuelle_c",
+    "temp_max_1h_c",
+    "pluie_1h_mm",
+    "humidite_air_actuelle_pct",
+    "humidite_sol_moyenne",
+    "nb_alertes_secheresse",
+    "nb_evenements",
+    "temp_hist_moyenne_c",
+    "humidite_air_hist_moyenne_pct",
+    "ecart_temp_historique_c",
+    "ecart_humidite_air_historique_pct",
+    "statut_anomalie_climatique",
+]
+
+
 def build_realtime_doc(row: dict[str, Any], loaded_at: datetime | None = None) -> dict[str, Any]:
     """Construit un document MongoDB pour `indicateurs_temps_reel` avec _id déterministe."""
     ts = row["window_start"]
     ts_iso = ts.isoformat() if hasattr(ts, "isoformat") else str(ts)
     region = row["region"]
     now = loaded_at or datetime.now(timezone.utc)
-    return {
+    doc = {
         "_id": f"{region}_{ts_iso}",
         "region": region,
         "window_start": row["window_start"],
         "window_end": row["window_end"],
-        "temp_moyenne_c": row.get("temp_moyenne_c"),
-        "temp_max_c": row.get("temp_max_c"),
-        "humidite_sol_moyenne": row.get("humidite_sol_moyenne"),
-        "precipitation_totale_mm": row.get("precipitation_totale_mm"),
-        "nb_evenements": row.get("nb_evenements"),
-        "nb_alertes_secheresse": row.get("nb_alertes_secheresse"),
-        "temp_hist_moyenne_c": row.get("temp_hist_moyenne_c"),
-        "humidite_sol_hist_moyenne": row.get("humidite_sol_hist_moyenne"),
-        "ecart_temp_historique_c": row.get("ecart_temp_historique_c"),
-        "ecart_humidite_sol_historique": row.get("ecart_humidite_sol_historique"),
-        "statut_anomalie_climatique": row.get("statut_anomalie_climatique"),
-        "computed_at": row.get("computed_at") or now,
-        "loaded_at": now,
     }
+    doc.update({champ: row.get(champ) for champ in CHAMPS_TEMPS_REEL})
+    doc["computed_at"] = row.get("computed_at") or now
+    doc["loaded_at"] = now
+    return doc
 
 
 def build_region_summary_docs(realtime_docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -52,23 +62,37 @@ def build_region_summary_docs(realtime_docs: list[dict[str, Any]]) -> list[dict[
     return list(latest_by_region.values())
 
 
+CHAMPS_BATCH = [
+    "annee",
+    "mois",
+    "temp_moyenne_c",
+    "temp_max_c",
+    "cumul_pluie_mm",
+    "nb_jours_sup_40c",
+    "cumul_pluie_hivernage_mm",
+    "nb_jours_pluie",
+]
+
+
 def build_batch_doc(row: dict[str, Any], granularity: str = "mensuel", loaded_at: datetime | None = None) -> dict[str, Any]:
-    """Construit un document MongoDB pour `indicateurs_batch`."""
+    """Construit un document MongoDB pour `indicateurs_batch` (indicateurs 8 à 10).
+
+    granularity :
+      - "mensuel"   : une ligne par région et par mois (indicateurs 8 et 9) ;
+      - "hivernage" : une ligne par région et par année, juin à octobre (indicateur 10).
+    """
     region = row["region"]
     date_ref = str(row["date_ref"])
     now = loaded_at or datetime.now(timezone.utc)
-    return {
+    doc = {
         "_id": f"{region}_{granularity}_{date_ref}",
         "region": region,
         "granularity": granularity,
         "date_ref": date_ref,
-        "temp_moyenne_c": row.get("temp_moyenne_c"),
-        "temp_min_c": row.get("temp_min_c"),
-        "temp_max_c": row.get("temp_max_c"),
-        "precipitation_totale_mm": row.get("precipitation_totale_mm"),
-        "humidite_sol_moyenne": row.get("humidite_sol_moyenne"),
-        "loaded_at": now,
     }
+    doc.update({champ: row.get(champ) for champ in CHAMPS_BATCH if champ in row})
+    doc["loaded_at"] = now
+    return doc
 
 
 def get_mongo_client():
@@ -95,7 +119,7 @@ def upsert_documents(collection, docs: list[dict[str, Any]]) -> int:
 def ensure_indexes(db) -> None:
     db["indicateurs_temps_reel"].create_index([("region", 1), ("window_start", -1)])
     db["indicateurs_temps_reel"].create_index([("computed_at", -1)])
-    db["indicateurs_batch"].create_index([("region", 1), ("date_ref", -1)])
+    db["indicateurs_batch"].create_index([("granularity", 1), ("region", 1), ("date_ref", -1)])
 
 
 def main() -> None:
@@ -120,25 +144,38 @@ def main() -> None:
         upsert_documents(db["indicateurs_temps_reel"], rt_docs)
         upsert_documents(db["resume_regions"], build_region_summary_docs(rt_docs))
 
-    if spark.catalog.tableExists("lakehouse.gold.fait_mesure_meteo"):
-        batch_rows = [
-            r.asDict(recursive=True)
-            for r in spark.sql(
-                """
-                SELECT region,
-                       date_format(ts_heure, 'yyyy-MM') AS date_ref,
-                       round(avg(temperature_c), 2) AS temp_moyenne_c,
-                       round(min(temperature_c), 2) AS temp_min_c,
-                       round(max(temperature_c), 2) AS temp_max_c,
-                       round(sum(precipitation_mm), 2) AS precipitation_totale_mm,
-                       round(avg(humidite_sol_m3m3), 3) AS humidite_sol_moyenne
-                FROM lakehouse.gold.fait_mesure_meteo
-                GROUP BY region, date_format(ts_heure, 'yyyy-MM')
-                """
-            ).collect()
-        ]
-        batch_docs = [build_batch_doc(r, granularity="mensuel") for r in batch_rows]
-        upsert_documents(db["indicateurs_batch"], batch_docs)
+    # Indicateurs 8 et 9 : moyennes mensuelles et jours > 40 °C (table gold du job B3).
+    if spark.catalog.tableExists("lakehouse.gold.indicateurs_mensuels_region"):
+        mensuels = spark.sql(
+            """
+            SELECT region, annee, mois,
+                   format_string('%04d-%02d', annee, mois) AS date_ref,
+                   round(temp_moyenne_c, 2) AS temp_moyenne_c,
+                   round(temp_max_c, 2) AS temp_max_c,
+                   round(cumul_pluie_mm, 1) AS cumul_pluie_mm,
+                   nb_jours_sup_40c
+            FROM lakehouse.gold.indicateurs_mensuels_region
+            """
+        ).collect()
+        upsert_documents(
+            db["indicateurs_batch"],
+            [build_batch_doc(r.asDict(recursive=True), granularity="mensuel") for r in mensuels],
+        )
+
+    # Indicateur 10 : cumul de pluie de l'hivernage par année et par région.
+    if spark.catalog.tableExists("lakehouse.gold.indicateurs_hivernage"):
+        hivernages = spark.sql(
+            """
+            SELECT region, annee, CAST(annee AS STRING) AS date_ref,
+                   round(cumul_pluie_hivernage_mm, 1) AS cumul_pluie_hivernage_mm,
+                   nb_jours_pluie
+            FROM lakehouse.gold.indicateurs_hivernage
+            """
+        ).collect()
+        upsert_documents(
+            db["indicateurs_batch"],
+            [build_batch_doc(r.asDict(recursive=True), granularity="hivernage") for r in hivernages],
+        )
 
     client.close()
     spark.stop()

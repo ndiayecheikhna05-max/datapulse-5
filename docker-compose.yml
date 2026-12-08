@@ -3,9 +3,11 @@
 # Lancement :  cp .env.example .env  (puis remplir)  &&  docker compose up -d
 #
 # Budget mémoire (mem_limit) – objectif < 11 Go au total, à mesurer avec `docker stats` :
-#   Partie A : kafka 1g · kafdrop 384m · producer 192m · namenode 768m · datanode 768m · spark-master 1g
-#              spark-worker 2g · postgres 384m · airflow-webserver 1g · airflow-scheduler 1536m · proxy 128m (= 9280m)
-#   Partie C : mongodb 512m · metabase 1g (= 1536m) → total = 10816 Mio (~10,56 Go < 11 Go).
+#   Partie A : kafka 1g · kafdrop 384m · producer 192m · namenode 768m · datanode 768m · spark-master 512m
+#              spark-worker 2g · postgres 384m · airflow-webserver 1g · airflow-scheduler 1536m · proxy 128m (= 8768m)
+#   Partie C : mongodb 512m · metabase 1g · spark-streaming 768m · api 128m (= 2432m)
+#   → total = 11200 Mio (~10,9 Go < 11 Go). Le master ne fait que coordonner (les drivers
+#     tournent dans airflow-scheduler et spark-streaming) : 512 Mo lui suffisent.
 #
 # Le code du dépôt est monté en lecture seule dans /opt/datapulse/<dossier> (spark, ingestion,
 # mapreduce, sql, serving) dans les conteneurs Spark et Airflow, avec PYTHONPATH=/opt/datapulse.
@@ -64,6 +66,11 @@ x-airflow: &airflow
     WEBHDFS_URL: http://namenode:9870
     STAGING_DIR: /opt/datapulse/data/bronze
     KAFKA_BOOTSTRAP: kafka:9092
+    # Chargement des indicateurs dans MongoDB (serving/load_mongo.py)
+    MONGO_HOST: mongodb
+    MONGO_ROOT_USER: ${MONGO_ROOT_USER:-admin}
+    MONGO_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?à définir dans .env}
+    MONGO_DB: ${MONGO_DB:-datapulse}
   volumes:
     - ./airflow/dags:/opt/airflow/dags
     - airflow-logs:/opt/airflow/logs
@@ -278,7 +285,7 @@ services:
     <<: *spark
     container_name: spark-master
     hostname: spark-master
-    mem_limit: 1g
+    mem_limit: 512m
     command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.master.Master", "--host", "spark-master"]
     environment:
       ICEBERG_DB_PASSWORD: ${ICEBERG_DB_PASSWORD:?à définir dans .env}
@@ -372,6 +379,67 @@ services:
     depends_on:
       airflow-init:
         condition: service_completed_successfully
+
+  # --- C2 : job Spark Structured Streaming (Kafka -> Iceberg -> MongoDB), tourne en continu ---
+  # Même image qu'Airflow (client Spark + pymongo) ; le driver tourne ici, les calculs sur
+  # spark-worker avec 1 cœur et 512 Mo, pour laisser l'autre cœur aux jobs batch.
+  spark-streaming:
+    build:
+      context: .
+      dockerfile: infra/airflow/Dockerfile
+    image: datapulse/airflow:2.10.4
+    container_name: spark-streaming
+    hostname: spark-streaming
+    restart: unless-stopped
+    mem_limit: 768m
+    entrypoint: ["/opt/datapulse-bin/spark-submit"]
+    command:
+      - --conf
+      - spark.cores.max=1
+      - --conf
+      - spark.executor.cores=1
+      - --conf
+      - spark.executor.memory=512m
+      - --driver-memory
+      - 512m
+      - /opt/datapulse/spark/streaming/streaming_job.py
+    environment:
+      ICEBERG_DB_PASSWORD: ${ICEBERG_DB_PASSWORD:?à définir dans .env}
+      HASH_SALT: ${HASH_SALT:?à définir dans .env}
+      KAFKA_BOOTSTRAP: kafka:9092
+      KAFKA_TOPIC: ${KAFKA_TOPIC:-evenements}
+      MONGO_HOST: mongodb
+      MONGO_ROOT_USER: ${MONGO_ROOT_USER:-admin}
+      MONGO_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?à définir dans .env}
+      MONGO_DB: ${MONGO_DB:-datapulse}
+      PYTHONPATH: /opt/datapulse
+    volumes:
+      - ./spark:/opt/datapulse/spark:ro
+      - ./serving:/opt/datapulse/serving:ro
+    depends_on:
+      - spark-master
+      - spark-worker
+      - kafka
+      - mongodb
+
+  # --- C6 : API REST (bonus), servie par le proxy sous /api ---
+  api:
+    build:
+      context: .
+      dockerfile: api/Dockerfile
+    image: datapulse/api:1.0
+    container_name: api
+    restart: unless-stopped
+    mem_limit: 128m
+    environment:
+      MONGO_HOST: mongodb
+      MONGO_ROOT_USER: ${MONGO_ROOT_USER:-admin}
+      MONGO_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?à définir dans .env}
+      MONGO_DB: ${MONGO_DB:-datapulse}
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    # Aucun port publié : accès uniquement via le proxy (https://<domaine>/api).
 
   # --- C1 : base NoSQL (serving des indicateurs) ---
   mongodb:

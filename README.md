@@ -6,9 +6,9 @@ Plateforme Big Data de bout en bout (batch + temps réel) – Projet Big Data, M
 
 | Membre | Rôle principal | Compte GitHub |
 |--------|----------------|---------------|
-| Cheikhna Omar Ndiaye | Partie A : infrastructure Docker, ingestion batch et temps réel, proxy HTTPS, vérification | @AmzaOmar, @ndiayecheikhna05-max |
-| Mamadou Bocar Mballo | Partie B : lakehouse Iceberg, traitements Spark batch, MapReduce, orchestration Airflow, qualité | @writemanSN |
-| Fatou Kasse | Partie C : streaming Spark, indicateurs croisés, MongoDB, tableau de bord Metabase, API | @Fatoukasse |
+| Cheikhna Omar Ndiaye | Socle Docker, ingestion batch, tableau de bord Metabase, proxy HTTPS, vérification, mise en ligne (étapes 1, 8, 9) | @AmzaOmar, @ndiayecheikhna05-max |
+| Mamadou Bocar Mballo | Lakehouse Iceberg, traitements Spark batch, MapReduce, orchestration Airflow, qualité (étapes 3, 4, 7) | @writemanSN |
+| Fatou Kasse | Producteur Kafka, streaming Spark, indicateurs croisés, MongoDB, API (étapes 2, 5, 6) | @Fatoukasse |
 
 Responsable de l'intégration : Cheikhna Omar Ndiaye
 
@@ -30,8 +30,8 @@ Source flux ──► Kafka ──► Spark Structured Streaming ──► Icebe
 ## Installation pas à pas
 
 ```bash
-git clone https://github.com/ndiayecheikhna05-max/DataPulse-M2.git
-cd DataPulse-M2
+git clone https://github.com/ndiayecheikhna05-max/datapulse-5.git
+cd datapulse-5
 cp .env.example .env        # puis remplir les vrais identifiants (jamais commités)
 docker compose up -d
 ./verify.sh                 # ou : make verify

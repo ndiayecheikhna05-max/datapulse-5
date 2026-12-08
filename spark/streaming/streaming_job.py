@@ -12,6 +12,7 @@ from pyspark.sql import functions as F
 from pyspark.sql.types import DoubleType, IntegerType, StringType, StructField, StructType
 
 from spark.streaming.transforms import (
+    GOLD_TEMPS_REEL_COLUMNS,
     compute_historical_baselines,
     compute_windowed_indicators,
     enrich_with_historical_indicators,
@@ -21,7 +22,8 @@ from spark.streaming.transforms import (
 
 KAFKA_BOOTSTRAP = os.getenv("KAFKA_BOOTSTRAP", "kafka:9092")
 KAFKA_TOPIC = os.getenv("KAFKA_TOPIC", "evenements")
-HASH_SALT = os.getenv("HASH_SALT", "datapulse-default-salt")
+# Sel de pseudonymisation : lu dans .env, jamais écrit dans le code (vérifié au démarrage).
+HASH_SALT = os.getenv("HASH_SALT", "")
 CHECKPOINT_BASE = os.getenv("STREAMING_CHECKPOINT_DIR", "hdfs://namenode:8020/checkpoints/streaming")
 TRIGGER_INTERVAL = os.getenv("STREAMING_TRIGGER", "30 seconds")
 
@@ -73,26 +75,20 @@ def ensure_tables(spark: SparkSession) -> None:
         ) USING iceberg
     """)
 
-    spark.sql("""
+    colonnes = ",\n            ".join(f"{nom} {typ}" for nom, typ in GOLD_TEMPS_REEL_COLUMNS)
+    spark.sql(f"""
         CREATE TABLE IF NOT EXISTS lakehouse.gold.indicateurs_temps_reel (
-            window_start TIMESTAMP,
-            window_end TIMESTAMP,
-            region STRING,
-            temp_moyenne_c DOUBLE,
-            temp_max_c DOUBLE,
-            humidite_sol_moyenne DOUBLE,
-            precipitation_totale_mm DOUBLE,
-            nb_evenements BIGINT,
-            nb_alertes_secheresse BIGINT,
-            temp_hist_moyenne_c DOUBLE,
-            humidite_sol_hist_moyenne DOUBLE,
-            ecart_temp_historique_c DOUBLE,
-            ecart_humidite_sol_historique DOUBLE,
-            statut_anomalie_climatique STRING,
-            computed_at TIMESTAMP
+            {colonnes}
         ) USING iceberg
         PARTITIONED BY (days(window_start))
     """)
+    # Évolution de schéma Iceberg : une table créée par une version précédente reçoit les
+    # nouvelles colonnes sans réécriture des données (les anciennes colonnes restent, à NULL).
+    existantes = {c.name for c in spark.table("lakehouse.gold.indicateurs_temps_reel").schema}
+    manquantes = [(n, t) for n, t in GOLD_TEMPS_REEL_COLUMNS if n not in existantes]
+    if manquantes:
+        ajout = ", ".join(f"{n} {t}" for n, t in manquantes)
+        spark.sql(f"ALTER TABLE lakehouse.gold.indicateurs_temps_reel ADD COLUMNS ({ajout})")
 
 
 def load_historical_baselines(spark: SparkSession) -> DataFrame:
@@ -102,7 +98,7 @@ def load_historical_baselines(spark: SparkSession) -> DataFrame:
         StructField("mois", IntegerType(), True),
         StructField("heure", IntegerType(), True),
         StructField("temp_hist_moyenne_c", DoubleType(), True),
-        StructField("humidite_sol_hist_moyenne", DoubleType(), True),
+        StructField("humidite_air_hist_moyenne_pct", DoubleType(), True),
     ])
     if spark.catalog.tableExists("lakehouse.silver.mesures_meteo"):
         hist_df = spark.table("lakehouse.silver.mesures_meteo")
@@ -120,24 +116,69 @@ def write_silver_batch(batch_df: DataFrame, _batch_id: int) -> None:
         rejected_df.writeTo("lakehouse.silver.quarantaine").append()
 
 
+_BASELINES: DataFrame | None = None
+
+
 def upsert_gold_batch(batch_df: DataFrame, _batch_id: int) -> None:
-    """Met à jour gold.indicateurs_temps_reel par (window_start, window_end, region)."""
+    """Croise le micro-batch avec les normales ERA5 puis met à jour gold.indicateurs_temps_reel.
+
+    Le croisement est fait ici, sur un DataFrame statique, plutôt que dans le flux : une jointure
+    après une agrégation en streaming n'est pas garantie selon le mode de sortie.
+    """
     if batch_df.isEmpty():
         return
     spark = batch_df.sparkSession
-    batch_df.createOrReplaceTempView("tmp_indicateurs_tr")
-    spark.sql("""
+    enrichi = enrich_with_historical_indicators(batch_df, _BASELINES).select(
+        *[nom for nom, _ in GOLD_TEMPS_REEL_COLUMNS]
+    )
+    enrichi.createOrReplaceTempView("tmp_indicateurs_tr")
+    noms = [nom for nom, _ in GOLD_TEMPS_REEL_COLUMNS]
+    maj = ", ".join(f"target.{n} = src.{n}" for n in noms)
+    cols = ", ".join(noms)
+    vals = ", ".join(f"src.{n}" for n in noms)
+    spark.sql(f"""
         MERGE INTO lakehouse.gold.indicateurs_temps_reel AS target
         USING tmp_indicateurs_tr AS src
         ON target.window_start = src.window_start
            AND target.window_end = src.window_end
            AND target.region = src.region
-        WHEN MATCHED THEN UPDATE SET *
-        WHEN NOT MATCHED THEN INSERT *
+        WHEN MATCHED THEN UPDATE SET {maj}
+        WHEN NOT MATCHED THEN INSERT ({cols}) VALUES ({vals})
     """)
+    push_to_mongo(enrichi)
+
+
+def push_to_mongo(batch_df: DataFrame) -> None:
+    """C4 – Envoie les indicateurs du micro-batch dans MongoDB (fraîcheur < 5 min pour le tableau de bord).
+
+    Le volume est faible (régions × fenêtres) : collect() côté driver puis upsert idempotent.
+    Une panne de MongoDB ne doit pas arrêter le streaming : l'erreur est journalisée.
+    """
+    if not os.getenv("MONGO_ROOT_PASSWORD"):
+        return
+    try:
+        from serving.load_mongo import (
+            build_realtime_doc,
+            build_region_summary_docs,
+            get_mongo_client,
+            upsert_documents,
+        )
+
+        docs = [build_realtime_doc(r.asDict(recursive=True)) for r in batch_df.collect()]
+        client = get_mongo_client()
+        try:
+            db = client[os.getenv("MONGO_DB", "datapulse")]
+            upsert_documents(db["indicateurs_temps_reel"], docs)
+            upsert_documents(db["resume_regions"], build_region_summary_docs(docs))
+        finally:
+            client.close()
+    except Exception as exc:  # noqa: BLE001 – le streaming continue même si MongoDB est indisponible
+        print(f"[streaming] envoi MongoDB impossible : {exc}")
 
 
 def main() -> None:
+    if not HASH_SALT.strip():
+        raise SystemExit("HASH_SALT absent : le définir dans .env avant de lancer le streaming.")
     spark = SparkSession.builder.appName("datapulse-streaming-c2").getOrCreate()
     spark.sparkContext.setLogLevel("WARN")
     ensure_tables(spark)
@@ -160,15 +201,16 @@ def main() -> None:
         .start()
     )
 
-    baselines_df = load_historical_baselines(spark)
+    global _BASELINES
+    _BASELINES = load_historical_baselines(spark).cache()
     valid_for_gold, _ = validate_and_pseudonymize(parsed_stream, HASH_SALT)
     indicators_stream = compute_windowed_indicators(valid_for_gold)
-    enriched_stream = enrich_with_historical_indicators(indicators_stream, baselines_df)
 
     gold_query = (
-        enriched_stream.writeStream.outputMode("update")
+        indicators_stream.writeStream.outputMode("update")
         .foreachBatch(upsert_gold_batch)
-        .option("checkpointLocation", f"{CHECKPOINT_BASE}/gold_indicateurs")
+        # Nouveau point de reprise : la fenêtre est passée de 5 min à 1 h glissante (état incompatible).
+        .option("checkpointLocation", f"{CHECKPOINT_BASE}/gold_indicateurs_v2")
         .trigger(processingTime=TRIGGER_INTERVAL)
         .start()
     )
