@@ -1,4 +1,4 @@
-"""C2 – Job Spark Structured Streaming : Kafka -> Iceberg (silver + gold.indicateurs_temps_reel).
+"""C2 – Job Spark Structured Streaming : Kafka -> Iceberg (bronze brut + silver + gold.indicateurs_temps_reel).
 
 Lancement sur le cluster Spark :
   docker compose exec airflow-scheduler spark-submit /opt/datapulse/spark/streaming/streaming_job.py
@@ -17,6 +17,7 @@ from spark.streaming.transforms import (
     compute_windowed_indicators,
     enrich_with_historical_indicators,
     parse_kafka_events,
+    to_bronze_raw,
     validate_and_pseudonymize,
 )
 
@@ -30,6 +31,19 @@ TRIGGER_INTERVAL = os.getenv("STREAMING_TRIGGER", "30 seconds")
 
 def ensure_tables(spark: SparkSession) -> None:
     """Crée les namespaces et tables Iceberg cibles si absents."""
+    spark.sql("CREATE NAMESPACE IF NOT EXISTS lakehouse.bronze")
+    spark.sql("""
+        CREATE TABLE IF NOT EXISTS lakehouse.bronze.kafka_evenements_raw (
+            topic STRING,
+            partition_id INT,
+            kafka_offset BIGINT,
+            kafka_ts TIMESTAMP,
+            message_key STRING,
+            raw_value STRING,
+            ingested_at TIMESTAMP
+        ) USING iceberg
+        PARTITIONED BY (days(kafka_ts))
+    """)
     spark.sql("CREATE NAMESPACE IF NOT EXISTS lakehouse.silver")
     spark.sql("CREATE NAMESPACE IF NOT EXISTS lakehouse.gold")
 
@@ -192,6 +206,16 @@ def main() -> None:
         .load()
     )
 
+    # Étape 2.3 : archive immuable du flux brut (zone bronze), avant tout nettoyage.
+    bronze_query = (
+        to_bronze_raw(raw_stream).writeStream.format("iceberg")
+        .outputMode("append")
+        .option("fanout-enabled", "true")  # écriture partitionnée par jour sans tri préalable
+        .option("checkpointLocation", f"{CHECKPOINT_BASE}/bronze_kafka")
+        .trigger(processingTime=TRIGGER_INTERVAL)
+        .toTable("lakehouse.bronze.kafka_evenements_raw")
+    )
+
     parsed_stream = parse_kafka_events(raw_stream)
 
     silver_query = (
@@ -215,8 +239,8 @@ def main() -> None:
         .start()
     )
 
-    silver_query.awaitTermination()
-    gold_query.awaitTermination()
+    # S'arrête (et le conteneur redémarre) dès qu'une des trois requêtes échoue.
+    spark.streams.awaitAnyTermination()
 
 
 if __name__ == "__main__":

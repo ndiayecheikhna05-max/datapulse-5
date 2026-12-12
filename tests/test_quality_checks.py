@@ -3,7 +3,10 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import pytest
-from pyspark.sql import functions as F
+
+pytest.importorskip("pyspark")
+
+from pyspark.sql import functions as F  # noqa: E402
 
 from spark.batch.quality_checks import (
     QualityCheckError,

@@ -10,6 +10,7 @@ from spark.streaming.transforms import (
     compute_windowed_indicators,
     enrich_with_historical_indicators,
     parse_kafka_events,
+    to_bronze_raw,
     validate_and_pseudonymize,
 )
 
@@ -182,3 +183,19 @@ def test_indicateurs_croises_open_meteo_x_normales_era5(spark):
     assert row.ecart_humidite_air_historique_pct == -15.0
     assert row.statut_anomalie_climatique == "chaud_et_sec"
     assert "ecart_humidite_sol_historique" not in row.asDict()  # plus de croisement avec le simulé
+
+
+def test_archive_bronze_garde_le_message_kafka_tel_quel(spark):
+    from datetime import datetime
+
+    valeur = json.dumps({"event_id": "e1", "type": "capteur", "region": "Kolda"})
+    raw_df = spark.createDataFrame(
+        [("evenements", 2, 41, datetime(2026, 12, 12, 10, 0), bytearray(b"Kolda"), bytearray(valeur.encode()))],
+        "topic STRING, partition INT, offset LONG, timestamp TIMESTAMP, key BINARY, value BINARY",
+    )
+    row = to_bronze_raw(raw_df).collect()[0]
+    assert (row.topic, row.partition_id, row.kafka_offset) == ("evenements", 2, 41)
+    assert row.message_key == "Kolda"
+    assert row.raw_value == valeur  # aucune transformation du JSON brut
+    assert row.kafka_ts == datetime(2026, 12, 12, 10, 0)
+    assert row.ingested_at is not None

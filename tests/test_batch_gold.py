@@ -1,6 +1,10 @@
 """Tests unitaires PySpark pour le job silver -> gold en schéma en étoile (B3)."""
 from __future__ import annotations
 
+import pytest
+
+pytest.importorskip("pyspark")
+
 from pyspark.sql import functions as F
 
 from spark.batch.silver_to_gold import (

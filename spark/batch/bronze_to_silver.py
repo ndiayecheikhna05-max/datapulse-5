@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import argparse
 import os
-from pyspark.sql import DataFrame, SparkSession
+from pyspark.errors import AnalysisException
+from pyspark.sql import DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 from pyspark.sql.types import ArrayType, DoubleType, StringType, StructField, StructType, TimestampType
 
@@ -213,23 +214,59 @@ def clean_capteurs_silver(df: DataFrame, salt: str) -> tuple[DataFrame, DataFram
     return pseudo, quarantine
 
 
+# Arborescence imposée : /datalake/bronze/<source>/date=AAAA-MM-JJ/ (jour d'ingestion).
+BRONZE_OPENMETEO_ROOT = "hdfs:///datalake/bronze/openmeteo_archive"
+BRONZE_OPENMETEO_GLOB = f"{BRONZE_OPENMETEO_ROOT}/date=*/annee=*/*.json"
+
+
+def bronze_glob_for_date(date_ingestion: str | None) -> str:
+    """Dossier d'un seul jour d'ingestion (run Airflow), ou tous les jours si date_ingestion est None."""
+    if date_ingestion is None:
+        return BRONZE_OPENMETEO_GLOB
+    return f"{BRONZE_OPENMETEO_ROOT}/date={date_ingestion}/annee=*/*.json"
+
+
+def extract_bronze_file_metadata(df_files: DataFrame) -> DataFrame:
+    """Lit le jour d'ingestion, l'année et la localité dans le chemin du fichier brut."""
+    return (
+        df_files.withColumn(
+            "date_ingestion", F.to_date(F.regexp_extract(F.col("file_path"), r"date=(\d{4}-\d{2}-\d{2})", 1))
+        )
+        .withColumn("annee", F.regexp_extract(F.col("file_path"), r"annee=(\d{4})", 1).cast("int"))
+        .withColumn("localite_code", F.regexp_extract(F.col("file_path"), r"/([^/]+)\.json$", 1))
+    )
+
+
+def keep_latest_ingestion(df: DataFrame) -> DataFrame:
+    """Une même année d'une localité peut être déposée plusieurs jours (année en cours) :
+    on ne garde que le dépôt le plus récent, pour un MERGE sans doublon."""
+    fenetre = Window.partitionBy("annee", "localite_code").orderBy(F.col("date_ingestion").desc_nulls_last())
+    return df.withColumn("_rang", F.row_number().over(fenetre)).filter(F.col("_rang") == 1).drop("_rang")
+
+
 def load_openmeteo_hdfs_to_bronze(
     spark: SparkSession,
-    hdfs_glob: str = "hdfs:///datalake/bronze/openmeteo_archive/annee=*/*.json",
+    hdfs_glob: str = BRONZE_OPENMETEO_GLOB,
     localites_path: str = "hdfs:///datalake/ref/localites.csv",
 ) -> None:
     """Charge les fichiers JSON bruts depuis HDFS dans `lakehouse.bronze.openmeteo_archive_raw`."""
-    df_files = spark.read.text(hdfs_glob, wholetext=True).select(
-        F.input_file_name().alias("file_path"),
-        F.col("value").alias("raw_json"),
-    )
+    try:
+        df_files = spark.read.text(hdfs_glob, wholetext=True).select(
+            F.input_file_name().alias("file_path"),
+            F.col("value").alias("raw_json"),
+        )
+    except AnalysisException as exc:
+        if "Path does not exist" not in str(exc):
+            raise
+        # Rien de déposé ce jour-là (relance d'une date passée, années déjà complètes) : pas d'erreur.
+        print(f"[bronze] aucun fichier pour {hdfs_glob} : chargement bronze ignoré")
+        return
     df_meta = (
-        df_files.withColumn("annee", F.regexp_extract(F.col("file_path"), r"annee=(\d{4})", 1).cast("int"))
-        .withColumn("localite_code", F.regexp_extract(F.col("file_path"), r"/([^/]+)\.json$", 1))
+        keep_latest_ingestion(extract_bronze_file_metadata(df_files))
         .withColumn("parsed_coords", F.from_json(F.col("raw_json"), "latitude DOUBLE, longitude DOUBLE"))
         .withColumn("latitude", F.col("parsed_coords.latitude"))
         .withColumn("longitude", F.col("parsed_coords.longitude"))
-        .drop("file_path", "parsed_coords")
+        .drop("file_path", "parsed_coords", "date_ingestion")
     )
     df_loc = spark.read.option("header", "true").csv(localites_path).select(
         F.col("code").alias("localite_code"), F.col("region")
@@ -250,7 +287,7 @@ def load_openmeteo_hdfs_to_bronze(
 def run_bronze_to_silver(
     spark: SparkSession,
     salt: str | None = None,
-    hdfs_glob: str = "hdfs:///datalake/bronze/openmeteo_archive/annee=*/*.json",
+    hdfs_glob: str = BRONZE_OPENMETEO_GLOB,
     localites_path: str = "hdfs:///datalake/ref/localites.csv",
     load_hdfs: bool = True,
 ) -> None:
@@ -298,9 +335,16 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Job PySpark bronze -> silver")
     parser.add_argument("--salt", default=None, help="Optionnel : surcharge HASH_SALT")
     parser.add_argument("--skip-hdfs-load", action="store_true")
+    parser.add_argument("--date", default=None,
+                        help="jour d'ingestion AAAA-MM-JJ à charger (par défaut : tous les dossiers date=*)")
     args = parser.parse_args()
     spark_session = SparkSession.builder.appName("datapulse-bronze-to-silver").getOrCreate()
     try:
-        run_bronze_to_silver(spark_session, salt=args.salt, load_hdfs=not args.skip_hdfs_load)
+        run_bronze_to_silver(
+            spark_session,
+            salt=args.salt,
+            hdfs_glob=bronze_glob_for_date(args.date),
+            load_hdfs=not args.skip_hdfs_load,
+        )
     finally:
         spark_session.stop()
