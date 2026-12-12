@@ -1,6 +1,10 @@
 """Tests unitaires pour le job MapReduce comparatif (B5)."""
 from __future__ import annotations
 
+import pytest
+
+pytest.importorskip("pyspark")
+
 from mapreduce.mapper import parse_line
 from mapreduce.reducer import reduce_lines
 from mapreduce.spark_pluie_moyenne import compute_spark_pluie_moyenne
