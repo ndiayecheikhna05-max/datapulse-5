@@ -29,6 +29,23 @@ KAFKA_EVENT_SCHEMA = StructType([
 ])
 
 
+def to_bronze_raw(raw_df: DataFrame) -> DataFrame:
+    """Étape 2.3 – Message Kafka tel quel, pour l'archive `bronze.kafka_evenements_raw`.
+
+    Aucune transformation de la valeur : le JSON brut est gardé en texte, avec sa position
+    dans Kafka (topic, partition, offset) pour pouvoir rejouer ou auditer le flux.
+    """
+    return raw_df.select(
+        F.col("topic"),
+        F.col("partition").cast("int").alias("partition_id"),
+        F.col("offset").cast("long").alias("kafka_offset"),
+        F.col("timestamp").alias("kafka_ts"),
+        F.col("key").cast("string").alias("message_key"),
+        F.col("value").cast("string").alias("raw_value"),
+        F.current_timestamp().alias("ingested_at"),
+    )
+
+
 def parse_kafka_events(raw_df: DataFrame) -> DataFrame:
     """Parse la colonne binaire `value` de Kafka en colonnes typées."""
     parsed = (
