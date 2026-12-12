@@ -80,8 +80,13 @@ docker compose run --rm ingestion-batch     # télécharge (Open-Meteo) puis dé
 
 Le quota gratuit d'Open-Meteo ne permet pas de tout télécharger en un jour : le script s'arrête
 quand le quota est atteint et reprend là où il s'était arrêté au lancement suivant (le DAG
-Airflow le relance chaque jour). Les fichiers arrivent dans
-`/datalake/bronze/openmeteo_archive/annee=AAAA/<localite>.json`.
+Airflow le relance chaque jour). Les fichiers arrivent dans une arborescence datée par le jour
+d'ingestion : `/datalake/bronze/openmeteo_archive/date=AAAA-MM-JJ/annee=AAAA/<localite>.json`.
+Seuls les fichiers nouveaux ou retéléchargés sont déposés dans le dossier du jour ; relancer
+la même date ne crée aucun doublon, et le job bronze → silver garde le dépôt le plus récent.
+
+**Flux brut archivé** – le job de streaming copie chaque message Kafka tel quel (topic, partition,
+offset, clé, valeur JSON) dans la table Iceberg `lakehouse.bronze.kafka_evenements_raw`.
 
 **Flux temps réel** – le service `producer` démarre avec la plateforme et publie en continu
 (15 événements/s par défaut) dans le topic `evenements` (3 partitions, clé = région).

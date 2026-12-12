@@ -96,13 +96,34 @@ class FauxWebHDFS:
         self.fichiers[chemin] = contenu  # overwrite=true : remplace, ne duplique pas
 
 
-def test_depot_hdfs_idempotent(tmp_path):
+def test_depot_hdfs_idempotent_et_date(tmp_path):
     archive.executer(LOCALITES[:2], range(2025, 2026), tmp_path, AUJOURD_HUI, FausseSession(), attendre=lambda s: None)
     hdfs = FauxWebHDFS()
-    assert hdfs_bronze.deposer(hdfs, tmp_path, "/datalake/bronze") == {"deposes": 2, "identiques": 0}
-    assert "/datalake/bronze/openmeteo_archive/annee=2025/dakar.json" in hdfs.fichiers
-    assert hdfs_bronze.deposer(hdfs, tmp_path, "/datalake/bronze") == {"deposes": 0, "identiques": 2}
+    jour = date(2026, 12, 12)
+    assert hdfs_bronze.deposer(hdfs, tmp_path, "/datalake/bronze", jour) == {"deposes": 2, "identiques": 0}
+    # Arborescence imposée : /datalake/bronze/<source>/date=AAAA-MM-JJ/
+    assert "/datalake/bronze/openmeteo_archive/date=2026-12-12/annee=2025/dakar.json" in hdfs.fichiers
+    # Relance pour la même date : rien n'est redéposé, aucun doublon.
+    assert hdfs_bronze.deposer(hdfs, tmp_path, "/datalake/bronze", jour) == {"deposes": 0, "identiques": 2}
+    # Manifeste perdu, même date : les fichiers du jour sont reconnus dans HDFS.
+    (tmp_path / hdfs_bronze.MANIFESTE).unlink()
+    assert hdfs_bronze.deposer(hdfs, tmp_path, "/datalake/bronze", jour) == {"deposes": 0, "identiques": 2}
+    # Le lendemain, des fichiers inchangés ne sont pas recopiés.
+    assert hdfs_bronze.deposer(hdfs, tmp_path, "/datalake/bronze", date(2026, 12, 13)) == {"deposes": 0, "identiques": 2}
     assert len(hdfs.fichiers) == 2
+
+
+def test_depot_hdfs_fichier_retelecharge_va_dans_le_dossier_du_jour(tmp_path):
+    archive.executer(LOCALITES[:1], range(2025, 2026), tmp_path, AUJOURD_HUI, FausseSession(), attendre=lambda s: None)
+    hdfs = FauxWebHDFS()
+    hdfs_bronze.deposer(hdfs, tmp_path, "/datalake/bronze", date(2026, 12, 12))
+    fichier = next(tmp_path.rglob("*.json"))
+    fichier.write_bytes(fichier.read_bytes() + b" ")  # année en cours retéléchargée
+    assert hdfs_bronze.deposer(hdfs, tmp_path, "/datalake/bronze", date(2026, 12, 13)) == {"deposes": 1, "identiques": 0}
+    assert sorted(hdfs.fichiers) == [
+        "/datalake/bronze/openmeteo_archive/date=2026-12-12/annee=2025/dakar.json",
+        "/datalake/bronze/openmeteo_archive/date=2026-12-13/annee=2025/dakar.json",
+    ]
 
 
 def test_webhdfs_ecrit_en_deux_temps_avec_overwrite():

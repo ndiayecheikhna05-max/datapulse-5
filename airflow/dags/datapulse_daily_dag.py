@@ -72,13 +72,14 @@ def build_dag():
                 "python -m ingestion.openmeteo_archive --sortie /opt/datapulse/data/bronze "
                 "--debut {{ macros.ds_format(ds, '%Y-%m-%d', '%Y') }} "
                 "--fin {{ macros.ds_format(ds, '%Y-%m-%d', '%Y') }} && "
-                "python -m ingestion.hdfs_bronze --local /opt/datapulse/data/bronze --hdfs /datalake/bronze"
+                "python -m ingestion.hdfs_bronze --local /opt/datapulse/data/bronze --hdfs /datalake/bronze "
+                "--date {{ ds }}"
             ),
         )
 
         t_bronze_silver = BashOperator(
             task_id="spark_bronze_to_silver",
-            bash_command="spark-submit /opt/datapulse/spark/batch/bronze_to_silver.py",
+            bash_command="spark-submit /opt/datapulse/spark/batch/bronze_to_silver.py --date {{ ds }}",
         )
 
         t_silver_gold = BashOperator(

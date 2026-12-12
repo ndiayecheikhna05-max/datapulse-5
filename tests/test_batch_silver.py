@@ -4,11 +4,16 @@ from __future__ import annotations
 import json
 import pytest
 
-from spark.batch.bronze_to_silver import (
+pytest.importorskip("pyspark")
+
+from spark.batch.bronze_to_silver import (  # noqa: E402
+    bronze_glob_for_date,
     clean_capteurs_silver,
     clean_meteo_silver,
     decode_openmeteo_raw_json,
+    extract_bronze_file_metadata,
     get_hash_salt,
+    keep_latest_ingestion,
     transform_openmeteo_hourly,
 )
 
@@ -83,3 +88,28 @@ def test_decode_raw_json_et_transform_openmeteo_hourly(spark):
     silver, quarantine = clean_meteo_silver(flat)
     assert silver.count() == 2
     assert quarantine.count() == 0
+
+
+def test_bronze_glob_suit_l_arborescence_datee():
+    assert bronze_glob_for_date("2026-12-12") == (
+        "hdfs:///datalake/bronze/openmeteo_archive/date=2026-12-12/annee=*/*.json"
+    )
+    assert bronze_glob_for_date(None).endswith("/openmeteo_archive/date=*/annee=*/*.json")
+
+
+def test_bronze_garde_le_depot_le_plus_recent(spark):
+    racine = "hdfs://namenode:8020/datalake/bronze/openmeteo_archive"
+    rows = [
+        (f"{racine}/date=2026-12-11/annee=2026/dakar.json", "ancien"),
+        (f"{racine}/date=2026-12-12/annee=2026/dakar.json", "recent"),
+        (f"{racine}/date=2026-12-11/annee=2020/dakar.json", "2020"),
+        (f"{racine}/date=2026-12-12/annee=2026/kolda.json", "kolda"),
+    ]
+    df = spark.createDataFrame(rows, ["file_path", "raw_json"])
+    result = keep_latest_ingestion(extract_bronze_file_metadata(df)).collect()
+    par_cle = {(r.localite_code, r.annee): r for r in result}
+    assert len(result) == 3  # une seule ligne par (localité, année)
+    assert par_cle[("dakar", 2026)].raw_json == "recent"
+    assert str(par_cle[("dakar", 2026)].date_ingestion) == "2026-12-12"
+    assert par_cle[("dakar", 2020)].raw_json == "2020"
+    assert par_cle[("kolda", 2026)].raw_json == "kolda"
