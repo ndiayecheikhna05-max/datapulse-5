@@ -302,7 +302,8 @@ services:
       postgres:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/localhost/7077'"]
+      # Le master écoute sur l'adresse de « spark-master » (--host), pas sur localhost
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/spark-master/7077'"]
       interval: 10s
       timeout: 5s
       retries: 12
