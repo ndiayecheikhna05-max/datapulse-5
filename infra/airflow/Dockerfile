@@ -41,7 +41,10 @@ USER root
 COPY infra/spark/spark-defaults.conf /opt/datapulse-conf/spark-defaults.conf
 COPY infra/airflow/spark-submit /opt/datapulse-bin/spark-submit
 RUN chmod 755 /opt/datapulse-bin/spark-submit \
- && mkdir -p /opt/datapulse/data && chown -R airflow:0 /opt/datapulse
+ && mkdir -p /opt/datapulse/data && chown -R airflow:0 /opt/datapulse \
+ && chmod -R g+rwX /opt/datapulse/data
+# g+rwX : le conteneur tourne avec AIRFLOW_UID (ex. 1000) et le groupe 0, comme le veut
+# l'image officielle Airflow ; il doit pouvoir écrire dans le dossier de staging.
 
 USER airflow
 ENV PATH=/opt/datapulse-bin:$PATH \
