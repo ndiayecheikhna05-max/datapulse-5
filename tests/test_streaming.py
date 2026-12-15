@@ -199,3 +199,33 @@ def test_archive_bronze_garde_le_message_kafka_tel_quel(spark):
     assert row.raw_value == valeur  # aucune transformation du JSON brut
     assert row.kafka_ts == datetime(2026, 12, 12, 10, 0)
     assert row.ingested_at is not None
+
+
+def test_flux_ecrit_silver_et_quarantaine_au_meme_schema_que_le_batch(spark):
+    """Le streaming et le batch écrivent les mêmes tables silver : mêmes colonnes (sql/01)."""
+    from spark.streaming.transforms import (
+        SILVER_CAPTEURS_COLUMNS,
+        to_quarantine_streaming,
+        to_silver_capteurs,
+    )
+
+    base = {
+        "event_id": "e1", "type": "capteur", "source": "capteur_simule",
+        "ts_event": "2026-12-04T15:01:00.000Z", "ts_emission": None, "region": "Dakar",
+        "localite_code": "dakar", "parcelle_id": "P1", "agriculteur_id": "AGR-1",
+        "culture": "mil", "temperature_c": 30.0, "humidite_air_pct": 60.0,
+        "humidite_sol_m3m3": 0.2, "precipitation_mm": 0.0, "vent_kmh": 10.0,
+    }
+    prevision = dict(base, event_id="e2", type="prevision")
+    rejet = dict(base, event_id="e3", humidite_sol_m3m3=-1.0)
+    raw = spark.createDataFrame([(json.dumps(e),) for e in (base, prevision, rejet)], ["value"])
+    valid, rejected = validate_and_pseudonymize(parse_kafka_events(raw), "sel")
+
+    silver = to_silver_capteurs(valid)
+    assert silver.columns == SILVER_CAPTEURS_COLUMNS + ["processed_at"]
+    assert [r.event_id for r in silver.collect()] == ["e1"]  # la prévision n'est pas une mesure
+
+    quarantaine = to_quarantine_streaming(rejected)
+    assert quarantaine.columns == ["source", "raw_payload", "motif_rejet", "rejected_at"]
+    ligne = quarantaine.collect()[0]
+    assert ligne.source == "kafka_evenements" and "e3" in ligne.raw_payload

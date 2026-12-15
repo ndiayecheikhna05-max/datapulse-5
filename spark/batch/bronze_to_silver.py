@@ -11,7 +11,7 @@ from pyspark.sql import functions as F
 from pyspark.sql.types import ArrayType, DoubleType, StringType, StructField, StructType, TimestampType
 
 from spark.batch.lakehouse_ddl import ensure_lakehouse_tables
-from spark.batch.transformations import deduplicate, pseudonymize, split_valid_rejected
+from spark.batch.transformations import deduplicate, pseudonymize, split_valid_rejected, to_quarantine
 
 REQUIRED_METEO_COLS = ["ts_event", "region", "localite_code", "temperature_c"]
 REQUIRED_CAPTEUR_COLS = [
@@ -83,13 +83,7 @@ def _apply_bounds_validation(df: DataFrame, check_soil: bool = False) -> tuple[D
 
 def _to_quarantine(df: DataFrame, source_name: str) -> DataFrame:
     """Formate les lignes rejetées pour la table `lakehouse.silver.quarantaine`."""
-    payload_cols = [c for c in df.columns if c != "motif_rejet"]
-    return df.select(
-        F.lit(source_name).alias("source"),
-        F.to_json(F.struct(*[F.col(c) for c in payload_cols])).alias("raw_payload"),
-        F.col("motif_rejet"),
-        F.current_timestamp().alias("rejected_at"),
-    )
+    return to_quarantine(df, source_name)
 
 
 def decode_openmeteo_raw_json(df_bronze: DataFrame) -> DataFrame:

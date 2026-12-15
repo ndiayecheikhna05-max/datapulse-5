@@ -417,6 +417,7 @@ services:
     volumes:
       - ./spark:/opt/datapulse/spark:ro
       - ./serving:/opt/datapulse/serving:ro
+      - ./sql:/opt/datapulse/sql:ro          # DDL commun du lakehouse (sql/01)
     depends_on:
       - spark-master
       - spark-worker
