@@ -253,7 +253,9 @@ def load_openmeteo_hdfs_to_bronze(
     """Charge les fichiers JSON bruts depuis HDFS dans `lakehouse.bronze.openmeteo_archive_raw`."""
     try:
         df_files = spark.read.text(hdfs_glob, wholetext=True).select(
-            F.input_file_name().alias("file_path"),
+            # _metadata.file_path et non input_file_name() : ce dernier est non déterministe,
+            # et Iceberg refuse un MERGE dont la condition (annee, localite_code) en dépend.
+            F.col("_metadata.file_path").alias("file_path"),
             F.col("value").alias("raw_json"),
         )
     except AnalysisException as exc:

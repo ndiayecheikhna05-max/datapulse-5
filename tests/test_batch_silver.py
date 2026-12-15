@@ -113,3 +113,20 @@ def test_bronze_garde_le_depot_le_plus_recent(spark):
     assert str(par_cle[("dakar", 2026)].date_ingestion) == "2026-12-12"
     assert par_cle[("dakar", 2020)].raw_json == "2020"
     assert par_cle[("kolda", 2026)].raw_json == "kolda"
+
+
+def test_chemin_du_fichier_brut_est_deterministe(spark, tmp_path):
+    """Iceberg refuse un MERGE dont la condition dépend d'une expression non déterministe
+    (input_file_name()) : le chemin est lu dans la colonne _metadata.file_path."""
+    from pyspark.sql import functions as F
+
+    dossier = tmp_path / "date=2026-12-15" / "annee=2026"
+    dossier.mkdir(parents=True)
+    (dossier / "dakar.json").write_text('{"latitude": 14.7}', encoding="utf-8")
+    df = spark.read.text(str(tmp_path / "date=*" / "annee=*" / "*.json"), wholetext=True).select(
+        F.col("_metadata.file_path").alias("file_path"), F.col("value").alias("raw_json")
+    )
+    meta = extract_bronze_file_metadata(df)
+    assert "input_file_name" not in meta._jdf.queryExecution().analyzed().toString()
+    ligne = meta.collect()[0]
+    assert (ligne.localite_code, ligne.annee, str(ligne.date_ingestion)) == ("dakar", 2026, "2026-12-15")
