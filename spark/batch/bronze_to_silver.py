@@ -10,6 +10,7 @@ from pyspark.sql import DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 from pyspark.sql.types import ArrayType, DoubleType, StringType, StructField, StructType, TimestampType
 
+from spark.batch.lakehouse_ddl import ensure_lakehouse_tables
 from spark.batch.transformations import deduplicate, pseudonymize, split_valid_rejected
 
 REQUIRED_METEO_COLS = ["ts_event", "region", "localite_code", "temperature_c"]
@@ -340,6 +341,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     spark_session = SparkSession.builder.appName("datapulse-bronze-to-silver").getOrCreate()
     try:
+        # Plateforme neuve : crée les namespaces et tables Iceberg s'ils n'existent pas encore.
+        ensure_lakehouse_tables(spark_session)
         run_bronze_to_silver(
             spark_session,
             salt=args.salt,
