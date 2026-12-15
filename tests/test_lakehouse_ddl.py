@@ -13,7 +13,11 @@ def test_commentaires_et_points_virgules():
 
 def test_ddl_du_depot_cree_toutes_les_tables_lues_par_les_jobs():
     instructions = sql_statements(DDL.read_text(encoding="utf-8"))
-    assert all(i.upper().startswith("CREATE") for i in instructions)
+    assert all(i.upper().startswith(("CREATE", "ALTER TABLE")) for i in instructions)
+    # Les tables batch très partitionnées ont un ordre d'écriture (pas de FanoutWriter -> OOM)
+    ordonnees = [i.split()[2] for i in instructions if "WRITE DISTRIBUTED BY PARTITION" in i]
+    assert {"lakehouse.silver.mesures_meteo", "lakehouse.bronze.openmeteo_archive_raw",
+            "lakehouse.gold.fait_mesure_meteo"} <= set(ordonnees)
     texte = "\n".join(instructions)
     for table in ("bronze.openmeteo_archive_raw", "bronze.kafka_evenements_raw",
                   "silver.mesures_meteo", "silver.quarantaine", "gold.fait_mesure_meteo",
