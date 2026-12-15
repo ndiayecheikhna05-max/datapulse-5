@@ -18,6 +18,8 @@ from __future__ import annotations
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
+from spark.batch.lakehouse_ddl import ensure_lakehouse_tables
+
 
 MOIS_HIVERNAGE = [6, 7, 8, 9, 10]
 
@@ -183,8 +185,10 @@ DEFAULT_LOCALITES_PATH = "hdfs:///datalake/ref/localites.csv"
 
 
 def run_silver_to_gold(spark: SparkSession, localites_csv: str = DEFAULT_LOCALITES_PATH) -> None:
-    """Lit le référentiel depuis HDFS (ou file:///opt/datapulse/ingestion/localites.csv si monté)."""
-    """Exécution cluster : alimente les dimensions, la table de faits et les indicateurs gold."""
+    """Exécution cluster : alimente les dimensions, la table de faits et les indicateurs gold.
+
+    Le référentiel des localités est lu dans HDFS (déposé par le service hdfs-init).
+    """
     df_meteo = spark.table("lakehouse.silver.mesures_meteo")
     df_loc_csv = spark.read.option("header", "true").csv(localites_csv)
 
@@ -210,6 +214,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     spark_session = SparkSession.builder.appName("datapulse-silver-to-gold").getOrCreate()
     try:
+        ensure_lakehouse_tables(spark_session)  # tables gold présentes même sur une plateforme neuve
         run_silver_to_gold(spark_session, localites_csv=args.localites)
     finally:
         spark_session.stop()
