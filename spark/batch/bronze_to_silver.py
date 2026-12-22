@@ -10,7 +10,9 @@ from pyspark.sql import DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 from pyspark.sql.types import ArrayType, DoubleType, StringType, StructField, StructType, TimestampType
 
-from spark.batch.transformations import deduplicate, pseudonymize, split_valid_rejected
+from spark.batch.lakehouse_ddl import ensure_lakehouse_tables
+from spark.batch.transformations import deduplicate, pseudonymize, split_valid_rejected, to_quarantine
+from spark.streaming.transforms import KAFKA_EVENT_SCHEMA, SILVER_CAPTEURS_COLUMNS
 
 REQUIRED_METEO_COLS = ["ts_event", "region", "localite_code", "temperature_c"]
 REQUIRED_CAPTEUR_COLS = [
@@ -82,13 +84,7 @@ def _apply_bounds_validation(df: DataFrame, check_soil: bool = False) -> tuple[D
 
 def _to_quarantine(df: DataFrame, source_name: str) -> DataFrame:
     """Formate les lignes rejetées pour la table `lakehouse.silver.quarantaine`."""
-    payload_cols = [c for c in df.columns if c != "motif_rejet"]
-    return df.select(
-        F.lit(source_name).alias("source"),
-        F.to_json(F.struct(*[F.col(c) for c in payload_cols])).alias("raw_payload"),
-        F.col("motif_rejet"),
-        F.current_timestamp().alias("rejected_at"),
-    )
+    return to_quarantine(df, source_name)
 
 
 def decode_openmeteo_raw_json(df_bronze: DataFrame) -> DataFrame:
@@ -252,7 +248,9 @@ def load_openmeteo_hdfs_to_bronze(
     """Charge les fichiers JSON bruts depuis HDFS dans `lakehouse.bronze.openmeteo_archive_raw`."""
     try:
         df_files = spark.read.text(hdfs_glob, wholetext=True).select(
-            F.input_file_name().alias("file_path"),
+            # _metadata.file_path et non input_file_name() : ce dernier est non déterministe,
+            # et Iceberg refuse un MERGE dont la condition (annee, localite_code) en dépend.
+            F.col("_metadata.file_path").alias("file_path"),
             F.col("value").alias("raw_json"),
         )
     except AnalysisException as exc:
@@ -294,11 +292,18 @@ def run_bronze_to_silver(
     """Exécution cluster : charge HDFS -> bronze, puis MERGE idempotent vers silver + quarantaine."""
     hash_salt = get_hash_salt(salt)
 
+    # Début du run, à l'horloge de Spark : le MERGE bronze ci-dessous date les lignes qu'il touche
+    # (ingested_at). Sans ce filtre, chaque run retraiterait tout l'historique (35 ans x 46 localités)
+    # et ajouterait à nouveau les mêmes rejets en quarantaine.
+    debut_run = spark.sql("SELECT current_timestamp() AS t").first()["t"]
+
     if load_hdfs:
         load_openmeteo_hdfs_to_bronze(spark, hdfs_glob=hdfs_glob, localites_path=localites_path)
 
     if spark.catalog.tableExists("lakehouse.bronze.openmeteo_archive_raw"):
         df_bronze_meteo = spark.table("lakehouse.bronze.openmeteo_archive_raw")
+        if load_hdfs:  # --skip-hdfs-load : retraitement complet volontaire du bronze
+            df_bronze_meteo = df_bronze_meteo.filter(F.col("ingested_at") >= F.lit(debut_run))
         df_decoded = decode_openmeteo_raw_json(df_bronze_meteo)
         df_hourly = transform_openmeteo_hourly(df_decoded)
         df_silver_m, df_q_m = clean_meteo_silver(df_hourly)
@@ -314,21 +319,26 @@ def run_bronze_to_silver(
         df_q_m.writeTo("lakehouse.silver.quarantaine").append()
 
     if spark.catalog.tableExists("lakehouse.bronze.kafka_evenements_raw"):
-        df_kafka = spark.table("lakehouse.bronze.kafka_evenements_raw")
-        df_parsed = spark.read.json(df_kafka.select("raw_value").rdd.map(lambda r: r.raw_value))
-        if "type" in df_parsed.columns:
-            df_cap = df_parsed.filter(F.col("type") == "capteur")
-            df_silver_c, df_q_c = clean_capteurs_silver(df_cap, salt=hash_salt)
+        # Rattrapage du streaming sur les 2 derniers jours : MERGE idempotent par event_id.
+        # Les rejets du flux sont déjà en quarantaine (écrits par le streaming) : pas de doublon ici.
+        df_kafka = spark.table("lakehouse.bronze.kafka_evenements_raw").filter(
+            F.col("kafka_ts") >= F.date_sub(F.current_date(), 2)
+        )
+        df_parsed = df_kafka.select(
+            F.from_json(F.col("raw_value"), KAFKA_EVENT_SCHEMA).alias("e")
+        ).select("e.*")
+        df_cap = df_parsed.filter(F.col("type") == "capteur")
+        df_silver_c, _rejets_deja_en_quarantaine = clean_capteurs_silver(df_cap, salt=hash_salt)
 
-            df_silver_c.createOrReplaceTempView("tmp_silver_capteurs")
-            spark.sql("""
-                MERGE INTO lakehouse.silver.mesures_capteurs AS t
-                USING tmp_silver_capteurs AS s
-                ON t.event_id = s.event_id
-                WHEN MATCHED THEN UPDATE SET *
-                WHEN NOT MATCHED THEN INSERT *
-            """)
-            df_q_c.writeTo("lakehouse.silver.quarantaine").append()
+        # MERGE ... SET * exige exactement les colonnes de la table (sql/01) : pas de type, ts_emission...
+        df_silver_c.select(*SILVER_CAPTEURS_COLUMNS, "processed_at").createOrReplaceTempView("tmp_silver_capteurs")
+        spark.sql("""
+            MERGE INTO lakehouse.silver.mesures_capteurs AS t
+            USING tmp_silver_capteurs AS s
+            ON t.event_id = s.event_id
+            WHEN MATCHED THEN UPDATE SET *
+            WHEN NOT MATCHED THEN INSERT *
+        """)
 
 
 if __name__ == "__main__":
@@ -340,6 +350,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     spark_session = SparkSession.builder.appName("datapulse-bronze-to-silver").getOrCreate()
     try:
+        # Plateforme neuve : crée les namespaces et tables Iceberg s'ils n'existent pas encore.
+        ensure_lakehouse_tables(spark_session)
         run_bronze_to_silver(
             spark_session,
             salt=args.salt,

@@ -8,7 +8,7 @@ from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
 from pyspark.sql.types import DoubleType, StringType, StructField, StructType
 
-from spark.batch.transformations import pseudonymize
+from spark.batch.transformations import pseudonymize, to_quarantine
 
 KAFKA_EVENT_SCHEMA = StructType([
     StructField("event_id", StringType(), True),
@@ -87,6 +87,24 @@ def validate_and_pseudonymize(df: DataFrame, salt: str) -> tuple[DataFrame, Data
     valid = pseudonymize(valid, "agriculteur_id", salt)
     rejected = tagged.filter(F.col("motif_rejet").isNotNull())
     return valid, rejected
+
+
+# Colonnes de `lakehouse.silver.mesures_capteurs` (sql/01_ddl_iceberg.sql), dans l'ordre.
+SILVER_CAPTEURS_COLUMNS = [
+    "event_id", "source", "ts_event", "region", "localite_code", "parcelle_id", "agriculteur_id",
+    "culture", "temperature_c", "humidite_air_pct", "humidite_sol_m3m3", "precipitation_mm", "vent_kmh",
+]
+
+
+def to_silver_capteurs(valid_df: DataFrame) -> DataFrame:
+    """Met les capteurs valides au schéma de silver.mesures_capteurs (même table que le batch)."""
+    capteurs = valid_df.filter(F.col("type") == TYPE_CAPTEUR)  # les prévisions ne sont pas des mesures
+    return capteurs.select(*SILVER_CAPTEURS_COLUMNS).withColumn("processed_at", F.current_timestamp())
+
+
+def to_quarantine_streaming(rejected_df: DataFrame) -> DataFrame:
+    """Rejets du flux au format unique de silver.quarantaine (comme le batch)."""
+    return to_quarantine(rejected_df, "kafka_evenements")
 
 
 TYPE_PREVISION = "prevision"

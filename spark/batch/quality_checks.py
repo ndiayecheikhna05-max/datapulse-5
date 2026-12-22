@@ -7,6 +7,12 @@ from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
 
+# Open-Meteo Archive (ERA5) publie les données avec ~5 jours de retard et l'ingestion s'arrête
+# à J-6 (ingestion/openmeteo_archive.py, DELAI_ARCHIVE_JOURS) : la donnée silver la plus récente
+# a donc normalement 6 à 7 jours. Seuil de fraîcheur batch = 8 jours (au-delà : ingestion bloquée).
+MAX_AGE_BATCH_MINUTES = 8 * 24 * 60
+
+
 class QualityCheckError(AssertionError):
     """Levée lorsqu'un contrôle qualité ou de fraîcheur échoue."""
 
@@ -71,7 +77,7 @@ def check_streaming_liveness(
     )
 
 
-def run_quality_suite(spark: SparkSession, mode: str = "batch", max_age_minutes: int = 1440) -> None:
+def run_quality_suite(spark: SparkSession, mode: str = "batch", max_age_minutes: int = MAX_AGE_BATCH_MINUTES) -> None:
     """Exécute la suite de contrôles qualité sur le lakehouse Iceberg."""
     if mode in ("batch", "all"):
         df_silver = spark.table("lakehouse.silver.mesures_meteo")
@@ -92,7 +98,7 @@ def run_quality_suite(spark: SparkSession, mode: str = "batch", max_age_minutes:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Contrôles qualité DataPulse (B7)")
     parser.add_argument("--mode", choices=["batch", "streaming", "all"], default="batch")
-    parser.add_argument("--max-age-minutes", type=int, default=1440)
+    parser.add_argument("--max-age-minutes", type=int, default=MAX_AGE_BATCH_MINUTES)
     args = parser.parse_args()
     spark_session = SparkSession.builder.appName("datapulse-quality-checks").getOrCreate()
     try:

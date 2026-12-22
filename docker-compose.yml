@@ -302,7 +302,8 @@ services:
       postgres:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/localhost/7077'"]
+      # Le master écoute sur l'adresse de « spark-master » (--host), pas sur localhost
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/spark-master/7077'"]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -416,6 +417,7 @@ services:
     volumes:
       - ./spark:/opt/datapulse/spark:ro
       - ./serving:/opt/datapulse/serving:ro
+      - ./sql:/opt/datapulse/sql:ro          # DDL commun du lakehouse (sql/01)
     depends_on:
       - spark-master
       - spark-worker

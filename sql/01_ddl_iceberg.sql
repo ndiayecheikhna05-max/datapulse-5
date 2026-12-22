@@ -200,3 +200,20 @@ CREATE TABLE IF NOT EXISTS lakehouse.gold.indicateurs_temps_reel (
 )
 USING iceberg
 PARTITIONED BY (days(window_start));
+
+-- ============================================================================
+-- ÉCRITURE DES JOBS BATCH : regrouper les lignes par partition avant d'écrire
+-- ============================================================================
+-- Sans ordre d'écriture, Iceberg ouvre un fichier Parquet par partition en même temps
+-- (FanoutWriter) : une année de silver = ~5 000 partitions (jour x région), soit des
+-- milliers de tampons de compression et un OutOfMemoryError de l'executor.
+-- Ici, Spark répartit par partition puis trie localement : un seul fichier ouvert à la
+-- fois par tâche, et le tri déborde sur disque si la mémoire manque.
+-- (Le streaming écrit ses tables avec l'option fanout-enabled : peu de partitions par micro-batch.)
+ALTER TABLE lakehouse.bronze.openmeteo_archive_raw WRITE DISTRIBUTED BY PARTITION LOCALLY ORDERED BY annee, localite_code;
+ALTER TABLE lakehouse.silver.mesures_meteo WRITE DISTRIBUTED BY PARTITION LOCALLY ORDERED BY ts_event, localite_code;
+ALTER TABLE lakehouse.silver.mesures_capteurs WRITE DISTRIBUTED BY PARTITION LOCALLY ORDERED BY ts_event;
+ALTER TABLE lakehouse.silver.quarantaine WRITE DISTRIBUTED BY PARTITION LOCALLY ORDERED BY rejected_at;
+ALTER TABLE lakehouse.gold.fait_mesure_meteo WRITE DISTRIBUTED BY PARTITION LOCALLY ORDERED BY ts_event;
+ALTER TABLE lakehouse.gold.dim_temps WRITE DISTRIBUTED BY PARTITION LOCALLY ORDERED BY annee;
+ALTER TABLE lakehouse.gold.indicateurs_mensuels_region WRITE DISTRIBUTED BY PARTITION LOCALLY ORDERED BY annee, region;

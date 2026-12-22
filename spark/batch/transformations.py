@@ -30,3 +30,15 @@ def split_valid_rejected(df: DataFrame, required: list[str]) -> tuple[DataFrame,
 def pseudonymize(df: DataFrame, column: str, salt: str) -> DataFrame:
     """Remplace un identifiant personnel par son hachage SHA-256 salé (loi 2008-12)."""
     return df.withColumn(column, F.sha2(F.concat(F.lit(salt), F.col(column).cast("string")), 256))
+
+
+def to_quarantine(df: DataFrame, source_name: str) -> DataFrame:
+    """Met des lignes rejetées au format unique de `lakehouse.silver.quarantaine`
+    (source, raw_payload, motif_rejet, rejected_at), qu'elles viennent du batch ou du streaming."""
+    payload_cols = [c for c in df.columns if c != "motif_rejet"]
+    return df.select(
+        F.lit(source_name).alias("source"),
+        F.to_json(F.struct(*[F.col(c) for c in payload_cols])).alias("raw_payload"),
+        F.col("motif_rejet"),
+        F.current_timestamp().alias("rejected_at"),
+    )

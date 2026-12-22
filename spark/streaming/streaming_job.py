@@ -11,6 +11,7 @@ from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql.types import DoubleType, IntegerType, StringType, StructField, StructType
 
+from spark.batch.lakehouse_ddl import ensure_lakehouse_tables
 from spark.streaming.transforms import (
     GOLD_TEMPS_REEL_COLUMNS,
     compute_historical_baselines,
@@ -18,6 +19,8 @@ from spark.streaming.transforms import (
     enrich_with_historical_indicators,
     parse_kafka_events,
     to_bronze_raw,
+    to_quarantine_streaming,
+    to_silver_capteurs,
     validate_and_pseudonymize,
 )
 
@@ -47,47 +50,8 @@ def ensure_tables(spark: SparkSession) -> None:
     spark.sql("CREATE NAMESPACE IF NOT EXISTS lakehouse.silver")
     spark.sql("CREATE NAMESPACE IF NOT EXISTS lakehouse.gold")
 
-    spark.sql("""
-        CREATE TABLE IF NOT EXISTS lakehouse.silver.mesures_capteurs (
-            event_id STRING,
-            type STRING,
-            source STRING,
-            ts_event TIMESTAMP,
-            ts_emission STRING,
-            region STRING,
-            localite_code STRING,
-            parcelle_id STRING,
-            agriculteur_id STRING,
-            culture STRING,
-            temperature_c DOUBLE,
-            humidite_air_pct DOUBLE,
-            humidite_sol_m3m3 DOUBLE,
-            precipitation_mm DOUBLE,
-            vent_kmh DOUBLE
-        ) USING iceberg
-        PARTITIONED BY (days(ts_event))
-    """)
-
-    spark.sql("""
-        CREATE TABLE IF NOT EXISTS lakehouse.silver.quarantaine (
-            event_id STRING,
-            type STRING,
-            source STRING,
-            ts_event TIMESTAMP,
-            ts_emission STRING,
-            region STRING,
-            localite_code STRING,
-            parcelle_id STRING,
-            agriculteur_id STRING,
-            culture STRING,
-            temperature_c DOUBLE,
-            humidite_air_pct DOUBLE,
-            humidite_sol_m3m3 DOUBLE,
-            precipitation_mm DOUBLE,
-            vent_kmh DOUBLE,
-            motif_rejet STRING
-        ) USING iceberg
-    """)
+    # Tables silver partagées avec le batch : un seul schéma, celui de sql/01_ddl_iceberg.sql.
+    ensure_lakehouse_tables(spark)
 
     colonnes = ",\n            ".join(f"{nom} {typ}" for nom, typ in GOLD_TEMPS_REEL_COLUMNS)
     spark.sql(f"""
@@ -125,9 +89,9 @@ def write_silver_batch(batch_df: DataFrame, _batch_id: int) -> None:
     if batch_df.isEmpty():
         return
     valid_df, rejected_df = validate_and_pseudonymize(batch_df, HASH_SALT)
-    valid_df.writeTo("lakehouse.silver.mesures_capteurs").append()
+    to_silver_capteurs(valid_df).writeTo("lakehouse.silver.mesures_capteurs").append()
     if not rejected_df.isEmpty():
-        rejected_df.writeTo("lakehouse.silver.quarantaine").append()
+        to_quarantine_streaming(rejected_df).writeTo("lakehouse.silver.quarantaine").append()
 
 
 _BASELINES: DataFrame | None = None

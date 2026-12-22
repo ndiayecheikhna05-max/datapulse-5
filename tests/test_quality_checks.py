@@ -47,3 +47,11 @@ def test_quality_checks_fraicheur_et_supervision_streaming(spark):
     )
     with pytest.raises(QualityCheckError, match="périmées"):
         check_streaming_liveness(df_stale, "updated_at", max_age_minutes=5, reference_time=now)
+
+
+def test_seuil_fraicheur_batch_tient_compte_du_retard_era5():
+    """La donnée Open-Meteo Archive a ~6 jours de retard : un seuil de 24 h échouerait chaque jour."""
+    from ingestion.openmeteo_archive import DELAI_ARCHIVE_JOURS
+    from spark.batch.quality_checks import MAX_AGE_BATCH_MINUTES
+
+    assert MAX_AGE_BATCH_MINUTES > (DELAI_ARCHIVE_JOURS + 1) * 24 * 60
