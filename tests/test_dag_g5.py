@@ -36,3 +36,8 @@ def test_conventions_de_la_plateforme():
 def test_inactif_sans_airflow_3(monkeypatch):
     monkeypatch.setenv("DATAPULSE_ENV", "local")
     assert g5.build_dags() == []
+
+
+def test_depot_trouve_meme_hors_du_serveur():
+    # Dans les tests, le dépôt est celui du poste : trouvé via le dossier du fichier DAG.
+    assert (Path(g5.REPO) / "spark" / "batch" / "bronze_to_silver.py").is_file()

@@ -25,12 +25,33 @@ from __future__ import annotations
 import logging
 import os
 from datetime import datetime, timedelta
+from pathlib import Path
 
 log = logging.getLogger("g5.dag")
 
 GROUPE = "g5"
-# Copie du dépôt vue par Airflow (exemple des conventions : /opt/datapulse/groupes/gN/...).
-REPO = os.environ.get("G5_REPO", f"/opt/datapulse/groupes/{GROUPE}")
+
+
+def trouver_depot() -> str:
+    """Copie du dépôt vue par Airflow.
+
+    Les conventions citent deux emplacements (/opt/... dans l'exemple de DAG, /srv/... pour le
+    clone) : on prend le premier qui contient vraiment nos jobs, puis le dossier de ce fichier
+    s'il est lu directement depuis le dépôt. G5_REPO permet de forcer un chemin.
+    """
+    candidats = [
+        os.environ.get("G5_REPO", ""),
+        f"/opt/datapulse/groupes/{GROUPE}",
+        f"/srv/datapulse/groupes/{GROUPE}",
+        str(Path(__file__).resolve().parents[2]),
+    ]
+    for chemin in candidats:
+        if chemin and (Path(chemin) / "spark" / "batch" / "bronze_to_silver.py").is_file():
+            return chemin
+    return f"/opt/datapulse/groupes/{GROUPE}"
+
+
+REPO = trouver_depot()
 DATALAKE_HDFS = f"/datalake/{GROUPE}"
 STAGING = f"/tmp/datapulse_{GROUPE}/bronze"   # fichiers bruts avant dépôt dans HDFS
 
