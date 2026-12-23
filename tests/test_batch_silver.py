@@ -91,8 +91,9 @@ def test_decode_raw_json_et_transform_openmeteo_hourly(spark):
 
 
 def test_bronze_glob_suit_l_arborescence_datee():
+    # Racine locale par défaut (DATALAKE_DIR absent) ; /datalake/g5 sur le serveur UASZ.
     assert bronze_glob_for_date("2026-12-12") == (
-        "hdfs:///datalake/bronze/openmeteo_archive/date=2026-12-12/annee=*/*.json"
+        "hdfs://namenode:8020/datalake/bronze/openmeteo_archive/date=2026-12-12/annee=*/*.json"
     )
     assert bronze_glob_for_date(None).endswith("/openmeteo_archive/date=*/annee=*/*.json")
 
