@@ -1,5 +1,8 @@
 """B6 & B7 – DAG Airflow quotidien : ingestion -> Spark -> contrôles qualité -> NoSQL
 + supervision continue de la fraîcheur du streaming.
+
+DAG du poste local (docker-compose, DATAPULSE_ENV=local). Sur le serveur partagé de l'UASZ,
+ce sont les DAG g5_ de g5_datapulse_dags.py qui tournent (préfixe, pool et créneau imposés).
 """
 from __future__ import annotations
 
@@ -53,7 +56,7 @@ DEFAULT_ARGS = {
 
 
 def build_dag():
-    if DAG is None or BashOperator is None:
+    if DAG is None or BashOperator is None or os.environ.get("DATAPULSE_ENV") != "local":
         return None
 
     with DAG(

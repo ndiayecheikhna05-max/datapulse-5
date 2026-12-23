@@ -6,22 +6,33 @@ Routes servies à la racine (`/health`, `/indicateurs/...`) ET sous `/api`
 from __future__ import annotations
 
 import os
+from functools import lru_cache
 from typing import Any
 
 from fastapi import APIRouter, Depends, FastAPI, Query
 
 
-def get_db():
-    """Retourne la base MongoDB configurée (surchargeable dans les tests)."""
+@lru_cache(maxsize=1)
+def _client():
+    """Un seul client par processus (pool de connexions) : l'API n'a que 192 Mo sur le serveur."""
     from pymongo import MongoClient
 
-    host = os.getenv("MONGO_HOST", "mongodb")
-    port = int(os.getenv("MONGO_PORT", "27017"))
-    user = os.getenv("MONGO_ROOT_USER", "admin")
-    password = os.environ["MONGO_ROOT_PASSWORD"]
-    db_name = os.getenv("MONGO_DB", "datapulse")
-    client = MongoClient(host=host, port=port, username=user, password=password, authSource="admin", serverSelectionTimeoutMS=2000)
-    return client[db_name]
+    uri = os.getenv("MONGO_URI")
+    if uri:  # serveur UASZ : compte g5 fourni par la plateforme
+        return MongoClient(uri, serverSelectionTimeoutMS=2000)
+    return MongoClient(
+        host=os.getenv("MONGO_HOST", "mongodb"),
+        port=int(os.getenv("MONGO_PORT", "27017")),
+        username=os.getenv("MONGO_USER") or os.getenv("MONGO_ROOT_USER", "admin"),
+        password=os.getenv("MONGO_PASSWORD") or os.environ["MONGO_ROOT_PASSWORD"],
+        authSource="admin",
+        serverSelectionTimeoutMS=2000,
+    )
+
+
+def get_db():
+    """Retourne la base MongoDB configurée (surchargeable dans les tests)."""
+    return _client()[os.getenv("MONGO_DB", "datapulse")]
 
 
 router = APIRouter()

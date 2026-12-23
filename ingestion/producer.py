@@ -197,7 +197,9 @@ def creer_topic(bootstrap: str, topic: str, partitions: int) -> None:
         log.info("Topic %s créé avec %d partitions", topic, partitions)
     except KafkaException as exc:
         if "TOPIC_ALREADY_EXISTS" not in str(exc):
-            raise
+            # Plateforme partagée : les topics sont créés par l'enseignante (gN.events). Sans
+            # droit de création, on continue : l'envoi échouera seulement si le topic manque.
+            log.warning("Création du topic %s impossible : %s", topic, exc)
 
 
 def creer_producteur(bootstrap: str):
@@ -242,7 +244,9 @@ def envoyer(producteur, topic: str, evenement: dict, compteurs: Compteurs) -> No
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     bootstrap = os.environ.get("KAFKA_BOOTSTRAP", "kafka:9092")
-    topic = os.environ.get("KAFKA_TOPIC", "evenements")
+    # Serveur UASZ : KAFKA_TOPIC=g5.events (ou KAFKA_TOPIC_PREFIX=g5.) ; en local : evenements.
+    prefixe = os.environ.get("KAFKA_TOPIC_PREFIX", "")
+    topic = os.environ.get("KAFKA_TOPIC") or (f"{prefixe}events" if prefixe else "evenements")
     partitions = int(os.environ.get("KAFKA_PARTITIONS", "3"))
     debit = float(os.environ.get("EVENEMENTS_PAR_SECONDE", "15"))
     nb_parcelles = int(os.environ.get("NB_PARCELLES", "60"))

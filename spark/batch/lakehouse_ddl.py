@@ -9,7 +9,10 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-DDL_PATH_DEFAULT = "/opt/datapulse/sql/01_ddl_iceberg.sql"
+from common.settings import REPO_ROOT, adapt_sql
+
+# Chemin relatif au dépôt : /opt/datapulse en local, /opt/datapulse/groupes/g5 sur le serveur.
+DDL_PATH_DEFAULT = str(REPO_ROOT / "sql" / "01_ddl_iceberg.sql")
 
 
 def sql_statements(texte: str) -> list[str]:
@@ -19,9 +22,9 @@ def sql_statements(texte: str) -> list[str]:
 
 
 def ensure_lakehouse_tables(spark, ddl_path: str | None = None) -> int:
-    """Exécute le DDL du lakehouse ; renvoie le nombre d'instructions appliquées."""
+    """Exécute le DDL du lakehouse dans l'espace du groupe ; renvoie le nombre d'instructions."""
     chemin = Path(ddl_path or os.getenv("DATAPULSE_DDL", DDL_PATH_DEFAULT))
-    instructions = sql_statements(chemin.read_text(encoding="utf-8"))
+    instructions = sql_statements(adapt_sql(chemin.read_text(encoding="utf-8")))
     for instruction in instructions:
         spark.sql(instruction)
     return len(instructions)

@@ -9,9 +9,18 @@
 #   3. dernier message Kafka + débit   6. fraîcheur de la restitution (NoSQL + streaming)
 #
 # Code de sortie : 0 si tout est OK, 1 sinon. Chaque étape a sa propre limite de temps.
+#
+# Deux modes : poste local (docker-compose, ci-dessous) et serveur partagé de l'UASZ sans docker
+# (serving/verify_serveur.py, choisi automatiquement ; forcer avec VERIFY_MODE=serveur).
 
 set -u
 cd "$(dirname "$0")"
+
+# Serveur partagé de l'UASZ (terminal JupyterLab) : pas de docker, services joints par leur nom.
+if [ "${VERIFY_MODE:-}" = "serveur" ] || ! command -v docker >/dev/null 2>&1; then
+  exec env PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}" python3 -m serving.verify_serveur "$@"
+fi
+
 [ -f .env ] && set -a && . ./.env && set +a
 KAFKA_TOPIC="${KAFKA_TOPIC:-evenements}"
 DAG_ID="${DAG_ID:-datapulse_daily_pipeline}"

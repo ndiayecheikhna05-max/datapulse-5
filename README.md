@@ -112,12 +112,54 @@ seul le certificat Let's Encrypt. Tout le reste (HDFS, PostgreSQL, Kafka…) res
 
 Pour tester en local : `DOMAIN=localhost` (certificat auto-signé, accepter l'avertissement).
 
+## Déploiement sur le serveur partagé de l'UASZ (groupe g5)
+
+La plateforme d'évaluation est le serveur de l'université (https://10.158.31.80/, réseau interne),
+partagé par les groupes. Les services (HDFS, Kafka, Spark 4.1, Iceberg 1.11, Airflow 3.4,
+MongoDB, Metabase) y sont déjà installés : on n'y lance pas le docker-compose.
+
+**Principe.** Le serveur clone ce dépôt (`/opt/datapulse/groupes/g5`) après chaque `git push`
+sur `main` et lance seul trois services : `ingestion/producer.py` (`producer-g5`),
+`spark/streaming/main.py` (`streaming-g5`) et `api/main.py` (`api-g5`).
+Tous les noms viennent de variables d'environnement lues par `common/settings.py` :
+
+| Ressource | En local (docker-compose) | Sur le serveur (g5) |
+|-----------|---------------------------|---------------------|
+| Tables Iceberg | `lakehouse.bronze.…` | `lake.g5_bronze.…` (`ICEBERG_CATALOG`, `ICEBERG_NAMESPACE_PREFIX`) |
+| HDFS | `/datalake/…` | `/datalake/g5/…` (`DATALAKE_DIR`) |
+| Topic Kafka | `evenements` | `g5.events` (`KAFKA_TOPIC`) |
+| Points de reprise | `/checkpoints/streaming` | `/datalake/g5/_checkpoints/streaming` (`CHECKPOINT_DIR`) |
+| MongoDB | base `datapulse`, compte admin | base `g5`, compte g5 (`MONGO_URI`) |
+| DAG | `datapulse_daily_pipeline` (Airflow 2) | `g5_batch_quotidien`, 05:00 UTC, pool `spark` (Airflow 3) |
+
+**Airflow.** Les tâches Airflow ne reçoivent pas les variables du groupe : le fichier
+`airflow/dags/g5_datapulse_dags.py` les passe lui-même. Les deux secrets sont lus dans des
+Variables Airflow, à créer selon la méthode indiquée par l'enseignante : `g5_mongo_uri`
+(compte MongoDB g5) et `g5_hash_salt` (sel de pseudonymisation). Trois DAG :
+
+1. `g5_chargement_historique` (manuel) : historique ERA5 depuis 1990, 350 fichiers par run ;
+   le relancer, pendant le créneau du groupe, jusqu'à ce que toutes les années soient complètes ;
+2. `g5_batch_quotidien` (05:00 UTC) : ingestion du jour, silver, gold, contrôles qualité,
+   supervision du streaming, chargement MongoDB ;
+3. `g5_mapreduce_comparatif` (manuel) : même indicateur en Hadoop Streaming puis en Spark,
+   durées affichées dans les journaux des tâches.
+
+**Requêtes SQL** (time travel, évolution de schéma, requêtes analytiques) : notebook
+`requetes_sql.ipynb` de JupyterHub, ou `python3 -m sql.executer --local sql/02_analytics_gold.sql`.
+
+**Mémoire** (limites de la plateforme) : producteur 192 Mo, streaming 896 Mo (`local[1]`),
+batch 1 exécuteur de 1 Go + driver de 512 Mo, API 192 Mo.
+
 ## Vérification
 
 `./verify.sh` (ou `make verify`) affiche en moins de 2 minutes : services actifs, mémoire totale,
 dernier message Kafka et débit, nombre de lignes par zone (bronze / silver / gold), dernier run
 Airflow et fraîcheur de la restitution. Il renvoie le code 0 si tout est OK, 1 sinon.
 Les services ajoutés par la partie C se vérifient avec `EXTRA_SERVICES="<service> ..." ./verify.sh`.
+
+Sur le serveur UASZ, `./verify.sh` se lance dans un terminal JupyterLab : sans docker, il passe
+automatiquement par `serving/verify_serveur.py`, qui joint les services par leur nom. Exporter
+d'abord, dans le terminal seulement, `MONGO_URI` et `AIRFLOW_PASSWORD` (compte g5).
 
 ## Tests
 

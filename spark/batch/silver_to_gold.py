@@ -18,6 +18,7 @@ from __future__ import annotations
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
+from common.settings import configure_spark, datalake_path, table
 from spark.batch.lakehouse_ddl import ensure_lakehouse_tables
 
 
@@ -181,7 +182,7 @@ def compute_normals_1990_2020(
     )
 
 
-DEFAULT_LOCALITES_PATH = "hdfs:///datalake/ref/localites.csv"
+DEFAULT_LOCALITES_PATH = datalake_path("ref", "localites.csv")
 
 
 def run_silver_to_gold(spark: SparkSession, localites_csv: str = DEFAULT_LOCALITES_PATH) -> None:
@@ -189,7 +190,7 @@ def run_silver_to_gold(spark: SparkSession, localites_csv: str = DEFAULT_LOCALIT
 
     Le référentiel des localités est lu dans HDFS (déposé par le service hdfs-init).
     """
-    df_meteo = spark.table("lakehouse.silver.mesures_meteo")
+    df_meteo = spark.table(table("silver", "mesures_meteo"))
     df_loc_csv = spark.read.option("header", "true").csv(localites_csv)
 
     dim_temps = build_dim_temps(df_meteo)
@@ -197,14 +198,14 @@ def run_silver_to_gold(spark: SparkSession, localites_csv: str = DEFAULT_LOCALIT
     dim_var = build_dim_variable(spark)
     fait = build_fait_mesure_meteo(df_meteo, dim_temps, dim_loc)
 
-    dim_temps.writeTo("lakehouse.gold.dim_temps").overwritePartitions()
-    dim_loc.writeTo("lakehouse.gold.dim_localite").overwritePartitions()
-    dim_var.writeTo("lakehouse.gold.dim_variable").overwritePartitions()
-    fait.writeTo("lakehouse.gold.fait_mesure_meteo").overwritePartitions()
+    dim_temps.writeTo(table("gold", "dim_temps")).overwritePartitions()
+    dim_loc.writeTo(table("gold", "dim_localite")).overwritePartitions()
+    dim_var.writeTo(table("gold", "dim_variable")).overwritePartitions()
+    fait.writeTo(table("gold", "fait_mesure_meteo")).overwritePartitions()
 
-    compute_monthly_indicators(fait, dim_temps).writeTo("lakehouse.gold.indicateurs_mensuels_region").overwritePartitions()
-    compute_hivernage_rainfall(fait, dim_temps).writeTo("lakehouse.gold.indicateurs_hivernage").overwritePartitions()
-    compute_normals_1990_2020(fait, dim_temps, dim_loc).writeTo("lakehouse.gold.normales_1990_2020").overwritePartitions()
+    compute_monthly_indicators(fait, dim_temps).writeTo(table("gold", "indicateurs_mensuels_region")).overwritePartitions()
+    compute_hivernage_rainfall(fait, dim_temps).writeTo(table("gold", "indicateurs_hivernage")).overwritePartitions()
+    compute_normals_1990_2020(fait, dim_temps, dim_loc).writeTo(table("gold", "normales_1990_2020")).overwritePartitions()
 
 
 if __name__ == "__main__":
@@ -213,6 +214,7 @@ if __name__ == "__main__":
     parser.add_argument("--localites", default=DEFAULT_LOCALITES_PATH, help="Chemin HDFS ou file:/// vers localites.csv")
     args = parser.parse_args()
     spark_session = SparkSession.builder.appName("datapulse-silver-to-gold").getOrCreate()
+    configure_spark(spark_session)
     try:
         ensure_lakehouse_tables(spark_session)  # tables gold présentes même sur une plateforme neuve
         run_silver_to_gold(spark_session, localites_csv=args.localites)

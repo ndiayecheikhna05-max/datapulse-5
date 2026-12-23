@@ -4,6 +4,12 @@
 set -eu
 
 cd "$(dirname "$0")/.."
+
+# Serveur partagé de l'UASZ : pas de docker, lecture directe avec MONGO_URI (compte g5).
+if ! command -v docker >/dev/null 2>&1; then
+  exec env PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}" python3 -m serving.verify_serveur --fraicheur
+fi
+
 [ -f .env ] && set -a && . ./.env && set +a
 
 MONGO_ROOT_USER="${MONGO_ROOT_USER:-admin}"
