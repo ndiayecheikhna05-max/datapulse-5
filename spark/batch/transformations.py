@@ -33,7 +33,7 @@ def pseudonymize(df: DataFrame, column: str, salt: str) -> DataFrame:
 
 
 def to_quarantine(df: DataFrame, source_name: str) -> DataFrame:
-    """Met des lignes rejetées au format unique de `lakehouse.silver.quarantaine`
+    """Met des lignes rejetées au format unique de `silver.quarantaine`
     (source, raw_payload, motif_rejet, rejected_at), qu'elles viennent du batch ou du streaming."""
     payload_cols = [c for c in df.columns if c != "motif_rejet"]
     return df.select(

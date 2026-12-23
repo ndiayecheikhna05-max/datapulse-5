@@ -14,6 +14,8 @@ import os
 from datetime import datetime, timezone
 from typing import Any
 
+from common.settings import adapt_sql, configure_spark, mongo_client, mongo_configured, mongo_db_name, table
+
 
 # Champs temps réel servis au tableau de bord (indicateurs 1 à 7 de la fiche de cadrage v2).
 CHAMPS_TEMPS_REEL = [
@@ -96,13 +98,8 @@ def build_batch_doc(row: dict[str, Any], granularity: str = "mensuel", loaded_at
 
 
 def get_mongo_client():
-    from pymongo import MongoClient
-
-    host = os.getenv("MONGO_HOST", "mongodb")
-    port = int(os.getenv("MONGO_PORT", "27017"))
-    user = os.getenv("MONGO_ROOT_USER", "admin")
-    password = os.environ["MONGO_ROOT_PASSWORD"]
-    return MongoClient(host=host, port=port, username=user, password=password, authSource="admin")
+    """MONGO_URI sur le serveur UASZ (compte g5), hôte + compte admin en local."""
+    return mongo_client()
 
 
 def upsert_documents(collection, docs: list[dict[str, Any]]) -> int:
@@ -126,18 +123,24 @@ def main() -> None:
     from pyspark.sql import SparkSession
 
     spark = SparkSession.builder.appName("datapulse-load-mongo-c4").getOrCreate()
+    configure_spark(spark)
+    if not mongo_configured():
+        raise SystemExit(
+            "Compte MongoDB absent : définir MONGO_URI (serveur UASZ, Variable Airflow g5_mongo_uri) "
+            "ou MONGO_ROOT_PASSWORD (docker-compose local)."
+        )
     client = get_mongo_client()
-    db = client[os.getenv("MONGO_DB", "datapulse")]
+    db = client[mongo_db_name()]
     ensure_indexes(db)
 
-    if spark.catalog.tableExists("lakehouse.gold.indicateurs_temps_reel"):
+    if spark.catalog.tableExists(table("gold", "indicateurs_temps_reel")):
         rt_rows = [
             r.asDict(recursive=True)
             for r in spark.sql(
-                """
+                adapt_sql("""
                 SELECT * FROM lakehouse.gold.indicateurs_temps_reel
                 WHERE window_start >= current_timestamp() - INTERVAL 24 HOURS
-                """
+                """)
             ).collect()
         ]
         rt_docs = [build_realtime_doc(r) for r in rt_rows]
@@ -145,8 +148,8 @@ def main() -> None:
         upsert_documents(db["resume_regions"], build_region_summary_docs(rt_docs))
 
     # Indicateurs 8 et 9 : moyennes mensuelles et jours > 40 °C (table gold du job B3).
-    if spark.catalog.tableExists("lakehouse.gold.indicateurs_mensuels_region"):
-        mensuels = spark.sql(
+    if spark.catalog.tableExists(table("gold", "indicateurs_mensuels_region")):
+        mensuels = spark.sql(adapt_sql(
             """
             SELECT region, annee, mois,
                    format_string('%04d-%02d', annee, mois) AS date_ref,
@@ -156,22 +159,22 @@ def main() -> None:
                    nb_jours_sup_40c
             FROM lakehouse.gold.indicateurs_mensuels_region
             """
-        ).collect()
+        )).collect()
         upsert_documents(
             db["indicateurs_batch"],
             [build_batch_doc(r.asDict(recursive=True), granularity="mensuel") for r in mensuels],
         )
 
     # Indicateur 10 : cumul de pluie de l'hivernage par année et par région.
-    if spark.catalog.tableExists("lakehouse.gold.indicateurs_hivernage"):
-        hivernages = spark.sql(
+    if spark.catalog.tableExists(table("gold", "indicateurs_hivernage")):
+        hivernages = spark.sql(adapt_sql(
             """
             SELECT region, annee, CAST(annee AS STRING) AS date_ref,
                    round(cumul_pluie_hivernage_mm, 1) AS cumul_pluie_hivernage_mm,
                    nb_jours_pluie
             FROM lakehouse.gold.indicateurs_hivernage
             """
-        ).collect()
+        )).collect()
         upsert_documents(
             db["indicateurs_batch"],
             [build_batch_doc(r.asDict(recursive=True), granularity="hivernage") for r in hivernages],

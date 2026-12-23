@@ -5,6 +5,7 @@ FROM python:3.11-slim
 WORKDIR /app
 COPY ingestion/requirements.txt ingestion/requirements.txt
 RUN pip install --no-cache-dir -r ingestion/requirements.txt
+COPY common/ common/
 COPY ingestion/ ingestion/
 
 # Utilisateur sans privilèges

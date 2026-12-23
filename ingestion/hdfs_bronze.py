@@ -33,6 +33,8 @@ from pathlib import Path
 
 import requests
 
+from common.settings import datalake_hdfs_path, webhdfs_user
+
 log = logging.getLogger("hdfs_bronze")
 
 
@@ -91,7 +93,7 @@ def ecrire_manifeste(racine_locale: Path, manifeste: dict) -> None:
     os.replace(temporaire, chemin)
 
 
-def deposer(client: WebHDFS, racine_locale: Path, racine_hdfs: str = "/datalake/bronze",
+def deposer(client: WebHDFS, racine_locale: Path, racine_hdfs: str | None = None,
             jour: date | None = None, ignorer_identiques: bool = True) -> dict:
     """Dépose les fichiers .json nouveaux ou modifiés de racine_locale dans le dossier date=<jour>.
 
@@ -99,6 +101,7 @@ def deposer(client: WebHDFS, racine_locale: Path, racine_hdfs: str = "/datalake/
     du jour existe déjà dans HDFS avec la même taille (relance de la même date).
     """
     jour = jour or date.today()
+    racine_hdfs = racine_hdfs or datalake_hdfs_path("bronze")
     manifeste = lire_manifeste(racine_locale)
     bilan = {"deposes": 0, "identiques": 0}
     for fichier in sorted(racine_locale.rglob("*.json")):
@@ -129,15 +132,25 @@ def deposer(client: WebHDFS, racine_locale: Path, racine_hdfs: str = "/datalake/
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--local", type=Path, default=Path(os.environ.get("STAGING_DIR", "data/bronze")))
-    p.add_argument("--hdfs", default="/datalake/bronze")
+    # /datalake/bronze en local, /datalake/g5/bronze sur le serveur UASZ (DATALAKE_DIR)
+    p.add_argument("--hdfs", default=datalake_hdfs_path("bronze"))
     p.add_argument("--namenode", default=os.environ.get("WEBHDFS_URL", "http://namenode:9870"))
+    p.add_argument("--utilisateur", default=webhdfs_user(), help="utilisateur WebHDFS (user.name)")
     p.add_argument("--date", type=date.fromisoformat, default=date.today(),
                    help="jour d'ingestion AAAA-MM-JJ (dossier date=…), par défaut aujourd'hui")
     p.add_argument("--tout-reecrire", action="store_true", help="réécrire même les fichiers identiques")
+    p.add_argument("--referentiel", action="store_true",
+                   help="déposer aussi ingestion/localites.csv dans <datalake>/ref/ (lu par les jobs Spark)")
     args = p.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    bilan = deposer(WebHDFS(args.namenode), args.local, args.hdfs, jour=args.date,
+    client = WebHDFS(args.namenode, utilisateur=args.utilisateur)
+    if args.referentiel:
+        # En local, le service hdfs-init s'en charge ; sur le serveur UASZ, c'est le DAG g5.
+        source = Path(__file__).with_name("localites.csv")
+        client.ecrire(datalake_hdfs_path("ref", "localites.csv"), source.read_bytes())
+        log.info("référentiel déposé : %s", datalake_hdfs_path("ref", "localites.csv"))
+    bilan = deposer(client, args.local, args.hdfs, jour=args.date,
                     ignorer_identiques=not args.tout_reecrire)
     log.info("Bilan : %s", bilan)
     return 0

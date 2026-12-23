@@ -10,6 +10,7 @@ from pyspark.sql import DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 from pyspark.sql.types import ArrayType, DoubleType, StringType, StructField, StructType, TimestampType
 
+from common.settings import adapt_sql, configure_spark, datalake_path, table
 from spark.batch.lakehouse_ddl import ensure_lakehouse_tables
 from spark.batch.transformations import deduplicate, pseudonymize, split_valid_rejected, to_quarantine
 from spark.streaming.transforms import KAFKA_EVENT_SCHEMA, SILVER_CAPTEURS_COLUMNS
@@ -83,7 +84,7 @@ def _apply_bounds_validation(df: DataFrame, check_soil: bool = False) -> tuple[D
 
 
 def _to_quarantine(df: DataFrame, source_name: str) -> DataFrame:
-    """Formate les lignes rejetées pour la table `lakehouse.silver.quarantaine`."""
+    """Formate les lignes rejetées pour la table `silver.quarantaine`."""
     return to_quarantine(df, source_name)
 
 
@@ -210,9 +211,11 @@ def clean_capteurs_silver(df: DataFrame, salt: str) -> tuple[DataFrame, DataFram
     return pseudo, quarantine
 
 
-# Arborescence imposée : /datalake/bronze/<source>/date=AAAA-MM-JJ/ (jour d'ingestion).
-BRONZE_OPENMETEO_ROOT = "hdfs:///datalake/bronze/openmeteo_archive"
+# Arborescence imposée : <datalake>/bronze/<source>/date=AAAA-MM-JJ/ (jour d'ingestion),
+# avec <datalake> = /datalake en local et /datalake/g5 sur le serveur UASZ (DATALAKE_DIR).
+BRONZE_OPENMETEO_ROOT = datalake_path("bronze", "openmeteo_archive")
 BRONZE_OPENMETEO_GLOB = f"{BRONZE_OPENMETEO_ROOT}/date=*/annee=*/*.json"
+LOCALITES_PATH = datalake_path("ref", "localites.csv")
 
 
 def bronze_glob_for_date(date_ingestion: str | None) -> str:
@@ -243,9 +246,9 @@ def keep_latest_ingestion(df: DataFrame) -> DataFrame:
 def load_openmeteo_hdfs_to_bronze(
     spark: SparkSession,
     hdfs_glob: str = BRONZE_OPENMETEO_GLOB,
-    localites_path: str = "hdfs:///datalake/ref/localites.csv",
+    localites_path: str = LOCALITES_PATH,
 ) -> None:
-    """Charge les fichiers JSON bruts depuis HDFS dans `lakehouse.bronze.openmeteo_archive_raw`."""
+    """Charge les fichiers JSON bruts depuis HDFS dans `bronze.openmeteo_archive_raw`."""
     try:
         df_files = spark.read.text(hdfs_glob, wholetext=True).select(
             # _metadata.file_path et non input_file_name() : ce dernier est non déterministe,
@@ -273,25 +276,23 @@ def load_openmeteo_hdfs_to_bronze(
         "ingested_at", F.current_timestamp()
     )
     df_bronze.createOrReplaceTempView("tmp_bronze_openmeteo")
-    spark.sql("""
+    spark.sql(adapt_sql("""
         MERGE INTO lakehouse.bronze.openmeteo_archive_raw AS t
         USING tmp_bronze_openmeteo AS s
         ON t.annee = s.annee AND t.localite_code = s.localite_code
         WHEN MATCHED THEN UPDATE SET *
         WHEN NOT MATCHED THEN INSERT *
-    """)
+    """))
 
 
 def run_bronze_to_silver(
     spark: SparkSession,
     salt: str | None = None,
     hdfs_glob: str = BRONZE_OPENMETEO_GLOB,
-    localites_path: str = "hdfs:///datalake/ref/localites.csv",
+    localites_path: str = LOCALITES_PATH,
     load_hdfs: bool = True,
 ) -> None:
     """Exécution cluster : charge HDFS -> bronze, puis MERGE idempotent vers silver + quarantaine."""
-    hash_salt = get_hash_salt(salt)
-
     # Début du run, à l'horloge de Spark : le MERGE bronze ci-dessous date les lignes qu'il touche
     # (ingested_at). Sans ce filtre, chaque run retraiterait tout l'historique (35 ans x 46 localités)
     # et ajouterait à nouveau les mêmes rejets en quarantaine.
@@ -300,8 +301,8 @@ def run_bronze_to_silver(
     if load_hdfs:
         load_openmeteo_hdfs_to_bronze(spark, hdfs_glob=hdfs_glob, localites_path=localites_path)
 
-    if spark.catalog.tableExists("lakehouse.bronze.openmeteo_archive_raw"):
-        df_bronze_meteo = spark.table("lakehouse.bronze.openmeteo_archive_raw")
+    if spark.catalog.tableExists(table("bronze", "openmeteo_archive_raw")):
+        df_bronze_meteo = spark.table(table("bronze", "openmeteo_archive_raw"))
         if load_hdfs:  # --skip-hdfs-load : retraitement complet volontaire du bronze
             df_bronze_meteo = df_bronze_meteo.filter(F.col("ingested_at") >= F.lit(debut_run))
         df_decoded = decode_openmeteo_raw_json(df_bronze_meteo)
@@ -309,19 +310,24 @@ def run_bronze_to_silver(
         df_silver_m, df_q_m = clean_meteo_silver(df_hourly)
 
         df_silver_m.createOrReplaceTempView("tmp_silver_meteo")
-        spark.sql("""
+        spark.sql(adapt_sql("""
             MERGE INTO lakehouse.silver.mesures_meteo AS t
             USING tmp_silver_meteo AS s
             ON t.mesure_id = s.mesure_id
             WHEN MATCHED THEN UPDATE SET *
             WHEN NOT MATCHED THEN INSERT *
-        """)
-        df_q_m.writeTo("lakehouse.silver.quarantaine").append()
+        """))
+        df_q_m.writeTo(table("silver", "quarantaine")).append()
 
-    if spark.catalog.tableExists("lakehouse.bronze.kafka_evenements_raw"):
+    hash_salt = salt if salt is not None else os.environ.get("HASH_SALT", "")
+    if not hash_salt.strip():
+        # Les tâches Airflow du serveur partagé ne reçoivent pas forcément le sel : sans lui, on
+        # saute seulement le rattrapage des capteurs (le streaming les écrit déjà en silver).
+        print("[silver] HASH_SALT absent : rattrapage des capteurs depuis bronze ignoré")
+    elif spark.catalog.tableExists(table("bronze", "kafka_evenements_raw")):
         # Rattrapage du streaming sur les 2 derniers jours : MERGE idempotent par event_id.
         # Les rejets du flux sont déjà en quarantaine (écrits par le streaming) : pas de doublon ici.
-        df_kafka = spark.table("lakehouse.bronze.kafka_evenements_raw").filter(
+        df_kafka = spark.table(table("bronze", "kafka_evenements_raw")).filter(
             F.col("kafka_ts") >= F.date_sub(F.current_date(), 2)
         )
         df_parsed = df_kafka.select(
@@ -332,13 +338,13 @@ def run_bronze_to_silver(
 
         # MERGE ... SET * exige exactement les colonnes de la table (sql/01) : pas de type, ts_emission...
         df_silver_c.select(*SILVER_CAPTEURS_COLUMNS, "processed_at").createOrReplaceTempView("tmp_silver_capteurs")
-        spark.sql("""
+        spark.sql(adapt_sql("""
             MERGE INTO lakehouse.silver.mesures_capteurs AS t
             USING tmp_silver_capteurs AS s
             ON t.event_id = s.event_id
             WHEN MATCHED THEN UPDATE SET *
             WHEN NOT MATCHED THEN INSERT *
-        """)
+        """))
 
 
 if __name__ == "__main__":
@@ -349,6 +355,7 @@ if __name__ == "__main__":
                         help="jour d'ingestion AAAA-MM-JJ à charger (par défaut : tous les dossiers date=*)")
     args = parser.parse_args()
     spark_session = SparkSession.builder.appName("datapulse-bronze-to-silver").getOrCreate()
+    configure_spark(spark_session)
     try:
         # Plateforme neuve : crée les namespaces et tables Iceberg s'ils n'existent pas encore.
         ensure_lakehouse_tables(spark_session)

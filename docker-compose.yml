@@ -26,6 +26,7 @@ x-hadoop: &hadoop
     - ./infra/hadoop/hdfs-site.xml:/opt/hadoop/etc/hadoop/hdfs-site.xml:ro
 
 x-code: &code
+  - ./common:/opt/datapulse/common:ro
   - ./spark:/opt/datapulse/spark:ro
   - ./ingestion:/opt/datapulse/ingestion:ro
   - ./mapreduce:/opt/datapulse/mapreduce:ro
@@ -71,10 +72,13 @@ x-airflow: &airflow
     MONGO_ROOT_USER: ${MONGO_ROOT_USER:-admin}
     MONGO_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?à définir dans .env}
     MONGO_DB: ${MONGO_DB:-datapulse}
+    # Poste local : active le DAG datapulse_daily_pipeline (le DAG g5_ est réservé au serveur UASZ)
+    DATAPULSE_ENV: local
   volumes:
     - ./airflow/dags:/opt/airflow/dags
     - airflow-logs:/opt/airflow/logs
     - airflow-staging:/opt/datapulse/data
+    - ./common:/opt/datapulse/common:ro
     - ./spark:/opt/datapulse/spark:ro
     - ./ingestion:/opt/datapulse/ingestion:ro
     - ./mapreduce:/opt/datapulse/mapreduce:ro
@@ -415,6 +419,7 @@ services:
       MONGO_DB: ${MONGO_DB:-datapulse}
       PYTHONPATH: /opt/datapulse
     volumes:
+      - ./common:/opt/datapulse/common:ro
       - ./spark:/opt/datapulse/spark:ro
       - ./serving:/opt/datapulse/serving:ro
       - ./sql:/opt/datapulse/sql:ro          # DDL commun du lakehouse (sql/01)

@@ -6,6 +6,8 @@ from datetime import datetime, timedelta, timezone
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
+from common.settings import configure_spark, table
+
 
 # Open-Meteo Archive (ERA5) publie les données avec ~5 jours de retard et l'ingestion s'arrête
 # à J-6 (ingestion/openmeteo_archive.py, DELAI_ARCHIVE_JOURS) : la donnée silver la plus récente
@@ -80,17 +82,17 @@ def check_streaming_liveness(
 def run_quality_suite(spark: SparkSession, mode: str = "batch", max_age_minutes: int = MAX_AGE_BATCH_MINUTES) -> None:
     """Exécute la suite de contrôles qualité sur le lakehouse Iceberg."""
     if mode in ("batch", "all"):
-        df_silver = spark.table("lakehouse.silver.mesures_meteo")
+        df_silver = spark.table(table("silver", "mesures_meteo"))
         check_key_uniqueness(df_silver, ["mesure_id"])
         check_no_nulls(df_silver, ["mesure_id", "ts_event", "region", "localite_code", "temperature_c"])
         check_data_freshness(df_silver, "ts_event", max_age_minutes=max_age_minutes)
 
-        df_fact = spark.table("lakehouse.gold.fait_mesure_meteo")
+        df_fact = spark.table(table("gold", "fait_mesure_meteo"))
         check_key_uniqueness(df_fact, ["mesure_id"])
         check_no_nulls(df_fact, ["mesure_id", "temps_id", "localite_id", "ts_event", "region"])
 
     if mode in ("streaming", "all"):
-        df_stream = spark.table("lakehouse.gold.indicateurs_temps_reel")
+        df_stream = spark.table(table("gold", "indicateurs_temps_reel"))
         check_no_nulls(df_stream, ["window_start", "region", "computed_at"])
         check_streaming_liveness(df_stream, ts_col="computed_at", max_age_minutes=5)
 
@@ -101,6 +103,7 @@ if __name__ == "__main__":
     parser.add_argument("--max-age-minutes", type=int, default=MAX_AGE_BATCH_MINUTES)
     args = parser.parse_args()
     spark_session = SparkSession.builder.appName("datapulse-quality-checks").getOrCreate()
+    configure_spark(spark_session)
     try:
         run_quality_suite(spark_session, mode=args.mode, max_age_minutes=args.max_age_minutes)
     finally:
