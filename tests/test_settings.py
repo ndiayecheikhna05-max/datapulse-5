@@ -100,7 +100,22 @@ def test_aucun_chemin_datalake_en_dur():
     assert not fautifs, fautifs
 
 
-def test_point_d_entree_streaming_impose():
-    assert (RACINE / "spark" / "streaming" / "main.py").is_file()
+def test_serveur_sans_variables_iceberg(local):
+    """Cas réel du streaming g5 : le serveur ne fournit que le topic, Mongo et les checkpoints."""
+    local.setenv("KAFKA_TOPIC", "g5.events")
+    local.setenv("MONGO_DB", "g5")
+    assert settings.groupe() == "g5"
+    assert settings.table("silver", "mesures_capteurs") == "lake.g5_silver.mesures_capteurs"
+    assert settings.datalake_path("ref") == "hdfs://namenode:8020/datalake/g5/ref"
+    assert settings.checkpoint_dir() == "hdfs://namenode:8020/datalake/g5/_checkpoints/streaming"
+
+
+def test_groupe_reconnu_par_la_base_mongo(local):
+    local.setenv("MONGO_DB", "g5")
+    assert settings.namespace("gold") == "lake.g5_gold"
+
+
+def test_fichiers_lances_par_le_serveur():
+    assert (RACINE / "spark" / "streaming" / "streaming_job.py").is_file()
     assert (RACINE / "ingestion" / "producer.py").is_file()
     assert (RACINE / "api" / "main.py").is_file()

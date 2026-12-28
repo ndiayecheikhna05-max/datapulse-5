@@ -58,7 +58,7 @@ export MONGO_URI='<compte g5, voir annexe>'  AIRFLOW_PASSWORD='<compte g5, voir 
 | Étape 3 – Lakehouse Iceberg | `sql/01_ddl_iceberg.sql`, `spark/batch/lakehouse_ddl.py` |
 | Étape 4 – Traitements batch | `spark/batch/`, `mapreduce/`, `sql/02_analytics_gold.sql` |
 | Time travel / évolution de schéma | `sql/03_iceberg_time_travel.sql`, `sql/04_iceberg_schema_evolution.sql`, `sql/executer.py` |
-| Étape 5 – Temps réel | `spark/streaming/main.py` (service `streaming-g5`), `spark/streaming/streaming_job.py` |
+| Étape 5 – Temps réel | `spark/streaming/streaming_job.py` (service `streaming-g5`) |
 | Étape 6 – Restitution | `serving/` (MongoDB, base `g5`) |
 | Étape 7 – Orchestration | `airflow/dags/g5_datapulse_dags.py` (serveur), `airflow/dags/datapulse_daily_dag.py` (local) |
 | Étape 8 – Visualisation | `dashboard/` (Metabase, collection « Groupe 5 ») |
