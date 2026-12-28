@@ -120,7 +120,7 @@ MongoDB, Metabase) y sont déjà installés : on n'y lance pas le docker-compose
 
 **Principe.** Le serveur clone ce dépôt (`/opt/datapulse/groupes/g5`) après chaque `git push`
 sur `main` et lance seul trois services : `ingestion/producer.py` (`producer-g5`),
-`spark/streaming/main.py` (`streaming-g5`) et `api/main.py` (`api-g5`).
+`spark/streaming/streaming_job.py` (`streaming-g5`) et `api/main.py` (`api-g5`).
 Tous les noms viennent de variables d'environnement lues par `common/settings.py` :
 
 | Ressource | En local (docker-compose) | Sur le serveur (g5) |

@@ -26,16 +26,44 @@ def _env(nom: str, defaut: str = "") -> str:
     return valeur if valeur not in (None, "") else defaut
 
 
+_GROUPE = re.compile(r"^(g\d+)$")
+_TOPIC_GROUPE = re.compile(r"^(g\d+)\.")
+
+
+def groupe() -> str:
+    """Groupe de la plateforme partagée (g5), ou "" en local.
+
+    Le serveur ne fournit pas toujours GROUPE ni les variables Iceberg au streaming : on reconnaît
+    alors le groupe à son topic (g5.events) ou à sa base MongoDB (g5), qu'il fournit toujours.
+    """
+    explicite = _env("GROUPE")
+    if _GROUPE.match(explicite):
+        return explicite
+    topic = _TOPIC_GROUPE.match(_env("KAFKA_TOPIC") or _env("KAFKA_TOPIC_PREFIX"))
+    if topic:
+        return topic.group(1)
+    base = _GROUPE.match(_env("MONGO_DB"))
+    return base.group(1) if base else ""
+
+
 # ------------------------------------------------------------------ Iceberg
 def catalog() -> str:
-    return _env("ICEBERG_CATALOG", "lakehouse")
+    """`lakehouse` en local ; `lake` sur le serveur (catalogue déjà configuré, jamais redéfini ici)."""
+    return _env("ICEBERG_CATALOG", "lake" if groupe() else "lakehouse")
+
+
+def namespace_prefix() -> str:
+    if "ICEBERG_NAMESPACE_PREFIX" in os.environ:
+        return os.environ["ICEBERG_NAMESPACE_PREFIX"]
+    g = groupe()
+    return f"{g}_" if g else ""
 
 
 def namespace(zone: str) -> str:
     """Espace Iceberg d'une zone : `lakehouse.bronze` en local, `lake.g5_bronze` sur le serveur."""
     if zone not in ZONES:
         raise ValueError(f"zone inconnue : {zone}")
-    return f"{catalog()}.{_env('ICEBERG_NAMESPACE_PREFIX')}{zone}"
+    return f"{catalog()}.{namespace_prefix()}{zone}"
 
 
 def table(zone: str, nom: str) -> str:
@@ -53,7 +81,9 @@ def adapt_sql(texte: str) -> str:
 # ------------------------------------------------------------------ HDFS
 def datalake_dir() -> str:
     """Racine HDFS du groupe, sous forme d'URL (hdfs://namenode:8020/datalake[/g5])."""
-    return _env("DATALAKE_DIR", "hdfs://namenode:8020/datalake").rstrip("/")
+    g = groupe()
+    defaut = f"hdfs://namenode:8020/datalake/{g}" if g else "hdfs://namenode:8020/datalake"
+    return _env("DATALAKE_DIR", defaut).rstrip("/")
 
 
 def datalake_path(*parties: str) -> str:
@@ -74,11 +104,14 @@ def checkpoint_dir() -> str:
     base = _env("CHECKPOINT_DIR")
     if base:
         return base.rstrip("/") + "/streaming"
+    g = groupe()
+    if g:
+        return f"hdfs://namenode:8020/datalake/{g}/_checkpoints/streaming"
     return "hdfs://namenode:8020/checkpoints/streaming"
 
 
 def webhdfs_user() -> str:
-    return _env("HDFS_USER", _env("GROUPE", "datapulse"))
+    return _env("HDFS_USER", groupe() or "datapulse")
 
 
 # ------------------------------------------------------------------ Kafka

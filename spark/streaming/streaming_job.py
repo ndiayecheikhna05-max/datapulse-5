@@ -2,7 +2,7 @@
 
 Lancement :
   - en local : service `spark-streaming` du docker-compose ;
-  - sur le serveur UASZ : service `streaming-g5`, qui exécute spark/streaming/main.py
+  - sur le serveur UASZ : service `streaming-g5`, qui lance ce fichier tel quel
     (spark-submit --master local[1] --driver-memory 512m, 896 Mo en tout).
 Noms du topic, des tables et des points de reprise : common/settings.py (variables d'environnement).
 """
